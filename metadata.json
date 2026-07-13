@@ -1,0 +1,6 @@
+{
+  "name": "신기유통 SINKI",
+  "description": "캐릭터 굿즈와 지역 한정 제품의 기획, 디자인, 샘플 제작, 생산, 패키지와 납품까지 함께하는 굿즈 전문 기업 신기유통 SINKI입니다.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
