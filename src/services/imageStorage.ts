@@ -78,20 +78,25 @@ export async function uploadImage(
   const storageRef = ref(storage, storagePath);
 
   // Upload file bytes
-  const metadata = { contentType };
-  const snapshot = await uploadBytes(storageRef, fileToUpload, metadata);
+  try {
+    const metadata = { contentType };
+    const snapshot = await uploadBytes(storageRef, fileToUpload, metadata);
 
-  // Fetch the permanent download URL
-  const downloadUrl = await getDownloadURL(snapshot.ref);
+    // Fetch the permanent download URL
+    const downloadUrl = await getDownloadURL(snapshot.ref);
 
-  return {
-    imageUrl: downloadUrl,
-    storagePath: storagePath,
-    originalFileName: fileName,
-    contentType: contentType,
-    updatedAt: new Date().toISOString(),
-    updatedBy: auth.currentUser?.email || auth.currentUser?.uid || 'admin_user',
-  };
+    return {
+      imageUrl: downloadUrl,
+      storagePath: storagePath,
+      originalFileName: fileName,
+      contentType: contentType,
+      updatedAt: new Date().toISOString(),
+      updatedBy: auth.currentUser?.email || auth.currentUser?.uid || 'admin_user',
+    };
+  } catch (storageErr: any) {
+    console.error('Firebase Storage upload failed:', storageErr);
+    throw new Error(`Firebase Storage 업로드 실패: ${storageErr.message || storageErr.code || String(storageErr)}`);
+  }
 }
 
 /**

@@ -37,9 +37,11 @@ interface DataContextType {
   addCategory: (item: CategoryItem) => void;
   deleteCategory: (id: string) => void;
   updateHeroSlide: (slide: HeroSlide) => void;
+  updateAllHeroSlides: (slides: HeroSlide[]) => Promise<void>;
   updateCompanyInfo: (info: typeof COMPANY_INFO) => void;
   resetToDefault: () => void;
   migrateDataToFirebase: () => Promise<{ success: boolean; message: string; logs: string[] }>;
+  refetchData: () => Promise<void>;
 }
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
@@ -51,6 +53,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [companyInfo, setCompanyInfo] = useState<typeof COMPANY_INFO>(COMPANY_INFO);
   const [isAdminMode, setIsAdminMode] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [refetchTrigger, setRefetchTrigger] = useState(0);
+
+  const refetchData = async () => {
+    setRefetchTrigger(prev => prev + 1);
+  };
 
   // Sync state helper to backend (both local storage and local file fallback)
   const syncToLocalAndFile = async (data: {
@@ -89,20 +96,46 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           fetchPortfolio()
         ]);
 
-        // 2. Initialize with Database data or Fallbacks
+        // 2. Initialize with Database data or Fallbacks (Prioritize LocalStorage if DB empty to avoid wiping user additions)
         let finalSlides = dbSlides;
         if (!finalSlides || finalSlides.length === 0) {
-          finalSlides = (customData as any)?.heroSlides || HERO_SLIDES;
+          const storedSlides = localStorage.getItem('sinki_slides');
+          if (storedSlides) {
+            try {
+              finalSlides = JSON.parse(storedSlides);
+            } catch (e) {
+              finalSlides = (customData as any)?.heroSlides || HERO_SLIDES;
+            }
+          } else {
+            finalSlides = (customData as any)?.heroSlides || HERO_SLIDES;
+          }
           // Seed back to database if empty
-          await saveHomepageData(finalSlides);
+          try {
+            await saveHomepageData(finalSlides);
+          } catch (seedErr) {
+            console.warn('Seeding homepage data failed (expected if unauthenticated):', seedErr);
+          }
         }
         setHeroSlides(finalSlides);
 
         let finalCompany = dbCompany;
         if (!finalCompany) {
-          finalCompany = (customData as any)?.companyInfo || COMPANY_INFO;
+          const storedCompany = localStorage.getItem('sinki_company_info');
+          if (storedCompany) {
+            try {
+              finalCompany = JSON.parse(storedCompany);
+            } catch (e) {
+              finalCompany = (customData as any)?.companyInfo || COMPANY_INFO;
+            }
+          } else {
+            finalCompany = (customData as any)?.companyInfo || COMPANY_INFO;
+          }
           // Seed back to database if empty
-          await saveCompanyInfo(finalCompany);
+          try {
+            await saveCompanyInfo(finalCompany);
+          } catch (seedErr) {
+            console.warn('Seeding company info failed (expected if unauthenticated):', seedErr);
+          }
         } else {
           // Merge to preserve base static configs
           finalCompany = { ...COMPANY_INFO, ...finalCompany };
@@ -111,20 +144,46 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
         let finalCategories = dbCategories;
         if (!finalCategories || finalCategories.length === 0) {
-          finalCategories = (customData as any)?.categoryItems || BUSINESS_CATEGORIES;
+          const storedCategories = localStorage.getItem('sinki_categories');
+          if (storedCategories) {
+            try {
+              finalCategories = JSON.parse(storedCategories);
+            } catch (e) {
+              finalCategories = (customData as any)?.categoryItems || BUSINESS_CATEGORIES;
+            }
+          } else {
+            finalCategories = (customData as any)?.categoryItems || BUSINESS_CATEGORIES;
+          }
           // Seed back to database if empty
-          for (const cat of finalCategories) {
-            await saveCategory(cat);
+          try {
+            for (const cat of finalCategories) {
+              await saveCategory(cat);
+            }
+          } catch (seedErr) {
+            console.warn('Seeding categories failed (expected if unauthenticated):', seedErr);
           }
         }
         setCategoryItems(finalCategories);
 
         let finalPortfolio = dbPortfolio;
         if (!finalPortfolio || finalPortfolio.length === 0) {
-          finalPortfolio = (customData as any)?.portfolioItems || PORTFOLIO_DATA;
+          const storedPortfolio = localStorage.getItem('sinki_portfolio');
+          if (storedPortfolio) {
+            try {
+              finalPortfolio = JSON.parse(storedPortfolio);
+            } catch (e) {
+              finalPortfolio = (customData as any)?.portfolioItems || PORTFOLIO_DATA;
+            }
+          } else {
+            finalPortfolio = (customData as any)?.portfolioItems || PORTFOLIO_DATA;
+          }
           // Seed back to database if empty
-          for (const port of finalPortfolio) {
-            await savePortfolioItem(port);
+          try {
+            for (const port of finalPortfolio) {
+              await savePortfolioItem(port);
+            }
+          } catch (seedErr) {
+            console.warn('Seeding portfolio items failed (expected if unauthenticated):', seedErr);
           }
         }
         setPortfolioItems(finalPortfolio);
@@ -161,7 +220,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     };
 
     loadAllSiteData();
-  }, []);
+  }, [refetchTrigger]);
 
   const handleSetIsAdminMode = (admin: boolean) => {
     setIsAdminMode(admin);
@@ -246,6 +305,17 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       console.error('Failed to update hero slide in Firestore:', err);
     }
     await syncToLocalAndFile({ portfolioItems, categoryItems, heroSlides: updated, companyInfo });
+  };
+
+  const updateAllHeroSlides = async (slides: HeroSlide[]) => {
+    setHeroSlides(slides);
+    try {
+      await saveHomepageData(slides);
+    } catch (err) {
+      console.error('Failed to update all hero slides in Firestore:', err);
+      throw err;
+    }
+    await syncToLocalAndFile({ portfolioItems, categoryItems, heroSlides: slides, companyInfo });
   };
 
   // Company Info Action with Database Sync
@@ -478,9 +548,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       addCategory,
       deleteCategory,
       updateHeroSlide,
+      updateAllHeroSlides,
       updateCompanyInfo,
       resetToDefault,
-      migrateDataToFirebase
+      migrateDataToFirebase,
+      refetchData
     }}>
       {children}
     </DataContext.Provider>

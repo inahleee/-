@@ -1,0 +1,66 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable, hardened helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == "admin@sinki.com" ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // 1. siteContent Collection (homepage and companyInfo)
+    match /siteContent/{docId} {
+      allow read: if true;
+      allow write: if isAdmin() && isValidId(docId) && (
+        (docId == "homepage" && incoming().heroImages is list) ||
+        (docId == "companyInfo" && incoming().name is string)
+      );
+    }
+
+    // 2. categories Collection
+    match /categories/{catId} {
+      allow read: if true;
+      allow write: if isAdmin() && isValidId(catId) && 
+        incoming().name is string && incoming().name.size() <= 100 &&
+        incoming().engName is string && incoming().engName.size() <= 100;
+    }
+
+    // 3. portfolio Collection
+    match /portfolio/{portId} {
+      allow read: if true;
+      allow write: if isAdmin() && isValidId(portId) &&
+        incoming().title is string && incoming().title.size() <= 200 &&
+        incoming().slug is string && incoming().slug.size() <= 100;
+    }
+
+    // 4. admins Collection (Internal RBAC document management)
+    match /admins/{userId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(userId);
+    }
+  }
+}
+

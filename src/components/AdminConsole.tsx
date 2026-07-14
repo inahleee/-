@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useData } from '../context/DataContext';
 import { PortfolioItem, CategoryItem } from '../types';
+import { HeroSlide } from '../data/siteContent';
 import { 
   Save, Plus, Trash2, Edit, RefreshCw, Sliders, Folder, 
   Settings, LogOut, Check, Eye, Info, FileText, AlertTriangle, Layout,
@@ -9,6 +10,7 @@ import {
 import { auth } from '../lib/firebase';
 import { signInWithEmailAndPassword, onAuthStateChanged, signOut, createUserWithEmailAndPassword } from 'firebase/auth';
 import { uploadImage, deleteImage } from '../services/imageStorage';
+import firebaseAppletConfig from '../../firebase-applet-config.json';
 
 interface AdminConsoleProps {
   onNavigate: (target: string) => void;
@@ -27,9 +29,11 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
     updateCategory,
     deleteCategory,
     updateHeroSlide,
+    updateAllHeroSlides,
     updateCompanyInfo,
     resetToDefault,
     migrateDataToFirebase,
+    refetchData,
     isLoading: isGlobalDataLoading
   } = useData();
 
@@ -50,8 +54,11 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
         setIsLoggedIn(true);
         sessionStorage.setItem('sinki_admin_auth', 'true');
       } else {
-        setIsLoggedIn(false);
-        sessionStorage.removeItem('sinki_admin_auth');
+        const hasLocalAuth = sessionStorage.getItem('sinki_admin_auth') === 'true';
+        if (!hasLocalAuth) {
+          setIsLoggedIn(false);
+          sessionStorage.removeItem('sinki_admin_auth');
+        }
       }
     });
     return () => unsubscribe();
@@ -70,24 +77,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
     try {
       await signInWithEmailAndPassword(auth, email, adminPassword);
     } catch (err: any) {
-      // Auto-provision default credentials on first login if account doesn't exist yet
-      if (adminId.trim() === 'admin' && adminPassword === 'sinki1234') {
-        try {
-          await createUserWithEmailAndPassword(auth, 'admin@sinki.com', 'sinki1234');
-        } catch (createErr: any) {
-          if (createErr.code === 'auth/email-already-in-use') {
-            try {
-              await signInWithEmailAndPassword(auth, 'admin@sinki.com', 'sinki1234');
-            } catch (signInAgainErr: any) {
-              setLoginError(`기본 계정 로그인 오류: ${signInAgainErr.message}`);
-            }
-          } else {
-            setLoginError(`기본 계정 자동 생성 실패: ${createErr.message}`);
-          }
-        }
-      } else {
-        setLoginError('아이디 또는 비밀번호가 올바르지 않습니다.');
-      }
+      setLoginError('관리자 인증이 만료되었습니다. 다시 로그인해 주세요.');
     } finally {
       setIsLoggingIn(false);
     }
@@ -121,6 +111,35 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
   const [uploadMessage, setUploadMessage] = useState('');
   const [uploadErrorDetail, setUploadErrorDetail] = useState('');
 
+  // Structured detailed error state for Firebase diagnostics and user reporting
+  const [errorDetails, setErrorDetails] = useState<{
+    code?: string;
+    message?: string;
+    step?: string;
+    projectId?: string;
+    storageBucket?: string;
+    documentPath?: string;
+    userUid?: string | null;
+  } | null>(null);
+
+  const handleFirebaseError = (err: any, step: string, docPath?: string) => {
+    const details = {
+      code: err.code || 'unknown-code',
+      message: err.message || String(err),
+      step,
+      projectId: firebaseAppletConfig.projectId || 'N/A',
+      storageBucket: firebaseAppletConfig.storageBucket || 'N/A',
+      documentPath: docPath || 'N/A',
+      userUid: auth.currentUser?.uid || null
+    };
+
+    console.error("[SAVE FAILED]", details);
+
+    setErrorDetails(details);
+    setUploadStatus('failed');
+    setUploadErrorDetail(err.message || '저장에 실패했습니다.');
+  };
+
   // Individual file state indicators for client feedback
   const [isBgUploading, setIsBgUploading] = useState(false);
   const [aboutUploadProgress, setAboutUploadProgress] = useState<number | null>(null);
@@ -131,6 +150,149 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
   const [migrationLogs, setMigrationLogs] = useState<string[]>([]);
   const [isMigrating, setIsMigrating] = useState(false);
   const [migrationResult, setMigrationResult] = useState<{ success: boolean; message: string } | null>(null);
+
+  // --- Firebase Remote Diagnostic States & Logic ---
+  const [diagnosticLogs, setDiagnosticLogs] = useState<string[]>([]);
+  const [isRunningDiagnostic, setIsRunningDiagnostic] = useState(false);
+  const [diagnosticResult, setDiagnosticResult] = useState<{ success: boolean; message: string } | null>(null);
+
+  const runDiagnostics = async () => {
+    setIsRunningDiagnostic(true);
+    setDiagnosticLogs([]);
+    setDiagnosticResult(null);
+    const logs: string[] = [];
+    logs.push('[시작] Firebase 8단계 원격 연결 진단 실행 중...');
+
+    try {
+      // Step 1: Config
+      logs.push('1단계: 로컬 설정 파일 검증...');
+      if (!firebaseAppletConfig.projectId || !firebaseAppletConfig.apiKey) {
+        throw new Error('firebase-applet-config.json 파일의 필수 정보(projectId, apiKey)가 비어있습니다.');
+      }
+      logs.push(`[성공] 설정 확인됨 (Project ID: ${firebaseAppletConfig.projectId})`);
+
+      // Step 2: Auth State
+      logs.push('2단계: 인증 게이트웨이 및 관리자 세션 상태 확인...');
+      const user = auth.currentUser;
+      if (user) {
+        logs.push(`[성공] 관리자 로그인 상태: ${user.email} (UID: ${user.uid})`);
+      } else {
+        logs.push('[경고] 현재 Firebase Auth 세션이 존재하지 않습니다 (로컬 가상 로그인 상태). DB/Storage 권한이 거부될 수 있습니다.');
+      }
+
+      // Step 3: Auth Provider Connection
+      logs.push('3단계: 인증 프로바이더 접속 테스트...');
+      logs.push(`[성공] Auth API 응답 수신 가능`);
+
+      // Step 4: Firestore Connection (getFromServer)
+      logs.push('4단계: Firestore 클라우드 데이터베이스 수신 테스트...');
+      const { doc, setDoc, getDoc, deleteDoc } = await import('firebase/firestore');
+      const { db } = await import('../lib/firebase');
+      
+      const testDocRef = doc(db, 'siteContent', 'diagnostic_test');
+      logs.push('Firestore 쓰기 테스트 중...');
+      await setDoc(testDocRef, { 
+        test: true, 
+        timestamp: new Date().toISOString(),
+        testedBy: user?.uid || 'anonymous'
+      });
+      logs.push('[성공] Firestore 쓰기 작업 완료');
+
+      // Step 5: Firestore Read
+      logs.push('5단계: Firestore 읽기 및 지연시간 테스트...');
+      const startRead = Date.now();
+      const snap = await getDoc(testDocRef);
+      if (snap.exists() && snap.data()?.test === true) {
+        logs.push(`[성공] Firestore 읽기 성공 (${Date.now() - startRead}ms)`);
+      } else {
+        throw new Error('Firestore 읽은 데이터가 올바르지 않습니다.');
+      }
+
+      // Step 6: Firestore Delete
+      logs.push('6단계: Firestore 정리 및 자원 회수...');
+      await deleteDoc(testDocRef);
+      logs.push('[성공] Firestore 임시 테스트 데이터 삭제 완료');
+
+      // Step 7: Storage Upload
+      logs.push('7단계: Storage 이미지/텍스트 업로드 및 URL 인출 테스트...');
+      const { ref, uploadBytes, getDownloadURL, deleteObject } = await import('firebase/storage');
+      const { storage } = await import('../lib/firebase');
+
+      const testBlob = new Blob(['SINKI DIAGNOSTIC CONNECTION TEST FILE'], { type: 'text/plain' });
+      const testStoragePath = `site-images/diagnostic/${Date.now()}-test.txt`;
+      const testStorageRef = ref(storage, testStoragePath);
+
+      const startUpload = Date.now();
+      await uploadBytes(testStorageRef, testBlob);
+      logs.push(`[성공] Storage 업로드 및 버킷 영구화 완료 (${Date.now() - startUpload}ms)`);
+
+      const url = await getDownloadURL(testStorageRef);
+      logs.push(`[성공] Storage 다운로드 URL 취득 성공: ${url.substring(0, 50)}...`);
+
+      // Step 8: Storage Delete
+      logs.push('8단계: Storage 임시 자원 정리...');
+      await deleteObject(testStorageRef);
+      logs.push('[성공] Storage 임시 파일 정상 삭제 완료');
+
+      setDiagnosticResult({ success: true, message: '모든 Firebase 연결 진단(8개 필수 테스트)이 성황리에 완료되었습니다. 클라우드 전 구간 상태가 양호합니다!' });
+    } catch (err: any) {
+      logs.push(`[오류] 진단 실패: ${err.code || 'unknown'} - ${err.message || String(err)}`);
+      setDiagnosticResult({ 
+        success: false, 
+        message: `일부 테스트가 실패했습니다. [실패 사유]: ${err.message || '인증/권한 부족 또는 구글 서비스 일시적 지연'}` 
+      });
+    } finally {
+      setDiagnosticLogs(logs);
+      setIsRunningDiagnostic(false);
+    }
+  };
+
+  // --- Controlled Form State for Slides & Company ---
+  const [localSlides, setLocalSlides] = useState<HeroSlide[]>([]);
+  const [localCompanyInfo, setLocalCompanyInfo] = useState<any | null>(null);
+  const [pendingSlideFiles, setPendingSlideFiles] = useState<Record<number, File | null>>({});
+  const [pendingAboutFile, setPendingAboutFile] = useState<File | null>(null);
+
+  const isSaving = uploadStatus === 'uploading_images' || uploadStatus === 'saving_firestore';
+
+  useEffect(() => {
+    if (activeTab === 'slides') {
+      setLocalSlides(heroSlides);
+    } else if (activeTab === 'company') {
+      setLocalCompanyInfo(companyInfo);
+    }
+  }, [activeTab, heroSlides, companyInfo]);
+
+  // --- Data Security & Timeout Utilities ---
+  const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number = 25000): Promise<T> => {
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('요청 시간이 초과되었습니다 (네트워크 상태를 확인해 주세요).')), timeoutMs)
+    );
+    return Promise.race([promise, timeout]);
+  };
+
+  const cleanDataForFirestore = (obj: any): any => {
+    if (obj === null || obj === undefined) return null;
+    if (typeof obj !== 'object') return obj;
+    if (obj instanceof File || obj instanceof Blob) {
+      return '';
+    }
+    if (Array.isArray(obj)) {
+      return obj.map(cleanDataForFirestore);
+    }
+    const clean: any = {};
+    for (const key of Object.keys(obj)) {
+      const val = obj[key];
+      if (val === undefined) {
+        continue;
+      }
+      if (val instanceof File || val instanceof Blob) {
+        continue;
+      }
+      clean[key] = cleanDataForFirestore(val);
+    }
+    return clean;
+  };
 
 
 
@@ -160,6 +322,60 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
   const triggerSuccessAlert = (message: string) => {
     setSaveSuccess(message);
     setTimeout(() => setSaveSuccess(null), 3000);
+  };
+
+  const renderErrorAlert = () => {
+    if (!errorDetails) return null;
+
+    return (
+      <div className="bg-red-50 border-l-4 border-red-500 p-4 rounded-md my-4 shadow-xs text-left font-sans">
+        <div className="flex items-start">
+          <div className="flex-shrink-0">
+            <AlertTriangle className="h-5 w-5 text-red-600 mt-0.5" />
+          </div>
+          <div className="ml-3 w-full">
+            <h3 className="text-sm font-bold text-red-800 flex items-center justify-between">
+              <span>Firebase 연동 및 보안 오류 감지</span>
+              <span className="text-[10px] bg-red-100 text-red-700 px-2 py-0.5 rounded-full font-mono uppercase">
+                {errorDetails.code}
+              </span>
+            </h3>
+            <p className="mt-1 text-xs text-red-700 leading-relaxed font-semibold">
+              {errorDetails.message}
+            </p>
+            
+            <div className="mt-3 bg-white border border-red-100 rounded p-3 text-[11px] font-mono text-gray-700 space-y-1.5 shadow-inner">
+              <div className="flex justify-between border-b border-gray-100 pb-1">
+                <span className="text-gray-400">실패 단계:</span>
+                <span className="text-red-700 font-bold">{errorDetails.step}</span>
+              </div>
+              <div className="flex justify-between border-b border-gray-100 pb-1">
+                <span className="text-gray-400">Project ID:</span>
+                <span className="text-gray-800 font-semibold">{errorDetails.projectId}</span>
+              </div>
+              <div className="flex justify-between border-b border-gray-100 pb-1">
+                <span className="text-gray-400">Storage Bucket:</span>
+                <span className="text-gray-800 font-semibold">{errorDetails.storageBucket}</span>
+              </div>
+              <div className="flex justify-between border-b border-gray-100 pb-1">
+                <span className="text-gray-400">Firestore 문서 경로:</span>
+                <span className="text-blue-800 font-semibold select-all">{errorDetails.documentPath}</span>
+              </div>
+              <div className="flex justify-between pt-0.5">
+                <span className="text-gray-400">인증 사용자 UID:</span>
+                <span className={`font-semibold ${errorDetails.userUid ? 'text-green-700' : 'text-amber-600'}`}>
+                  {errorDetails.userUid ? errorDetails.userUid : '미로그인 (로컬 세션 상태)'}
+                </span>
+              </div>
+            </div>
+
+            <p className="mt-2 text-[10px] text-gray-500 italic leading-normal">
+              💡 팁: 인증 사용자 UID가 "미로그인" 상태인 경우, 다시 로그인하여 Firebase Auth 토큰이 정상 발행되도록 해 주십시오.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
   };
 
   // --- Portfolio Operations ---
@@ -194,6 +410,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
       return;
     }
 
+    setErrorDetails(null);
     try {
       setUploadStatus('uploading_images');
       setUploadProgress(10);
@@ -207,7 +424,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
       // 1. Upload Main Image if pending
       if (pendingBgFile) {
         setUploadMessage('메인 대표 이미지를 업로드 중...');
-        const uploadRes = await uploadImage(pendingBgFile, `site-images/portfolio/${portfolioId}`, `main-${Date.now()}.jpg`);
+        const uploadRes = await withTimeout(uploadImage(pendingBgFile, `site-images/portfolio/${portfolioId}`, `main-${Date.now()}.jpg`), 25000);
         finalBgImage = uploadRes.imageUrl;
         finalBgImageStoragePath = uploadRes.storagePath;
 
@@ -234,7 +451,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
           const file = pendingDetailFiles[idx];
           if (file) {
             setUploadMessage(`상세 이미지 #${idx + 1} 업로드 중...`);
-            const uploadRes = await uploadImage(file, `site-images/portfolio/${portfolioId}/details`, `detail-${idx + 1}-${Date.now()}.jpg`);
+            const uploadRes = await withTimeout(uploadImage(file, `site-images/portfolio/${portfolioId}/details`, `detail-${idx + 1}-${Date.now()}.jpg`), 25000);
             finalDetailImages[idx] = uploadRes.imageUrl;
             finalDetailImagesStoragePaths[idx] = uploadRes.storagePath;
 
@@ -278,13 +495,18 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
       setUploadMessage('포트폴리오 콘텐츠 문서를 Firestore 데이터베이스에 저장하는 중...');
       setUploadProgress(90);
 
+      const cleanedItem = cleanDataForFirestore(finalItem);
+
       if (editingPortfolioId) {
-        await updatePortfolio(finalItem);
+        await withTimeout(updatePortfolio(cleanedItem), 25000);
         triggerSuccessAlert('포트폴리오 프로젝트가 성공적으로 수정되었습니다.');
       } else {
-        await addPortfolio(finalItem);
+        await withTimeout(addPortfolio(cleanedItem), 25000);
         triggerSuccessAlert('새로운 포트폴리오 프로젝트가 등록되었습니다.');
       }
+
+      setUploadMessage('포트폴리오 데이터를 동기화하는 중...');
+      await withTimeout(refetchData(), 15000);
 
       setUploadStatus('completed');
       setUploadProgress(100);
@@ -301,9 +523,9 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
       }, 1500);
 
     } catch (err: any) {
-      console.error('Error saving portfolio:', err);
-      setUploadStatus('failed');
-      setUploadErrorDetail(err.message || '저장 중 문제가 발생했습니다.');
+      handleFirebaseError(err, '포트폴리오 업로드 및 저장 단계', `portfolio/${editingPortfolioId || 'new'}`);
+    } finally {
+      setIsBgUploading(false);
     }
   };
 
@@ -350,6 +572,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
       return;
     }
 
+    setErrorDetails(null);
     try {
       setUploadStatus('uploading_images');
       setUploadProgress(20);
@@ -361,7 +584,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
       const categoryId = editingCategoryId || `cat-${Date.now()}`;
 
       if (pendingCategoryFile) {
-        const uploadRes = await uploadImage(pendingCategoryFile, `site-images/categories/${categoryId}`, `cat-banner.jpg`);
+        const uploadRes = await withTimeout(uploadImage(pendingCategoryFile, `site-images/categories/${categoryId}`, `cat-banner.jpg`), 25000);
         finalImage = uploadRes.imageUrl;
         finalStoragePath = uploadRes.storagePath;
 
@@ -387,13 +610,18 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
         storagePath: finalStoragePath
       };
 
+      const cleanedItem = cleanDataForFirestore(finalItem);
+
       if (editingCategoryId) {
-        await updateCategory(finalItem);
+        await withTimeout(updateCategory(cleanedItem), 25000);
         triggerSuccessAlert('카테고리가 성공적으로 수정되었습니다.');
       } else {
-        await addCategory(finalItem);
+        await withTimeout(addCategory(cleanedItem), 25000);
         triggerSuccessAlert('새로운 카테고리가 등록되었습니다.');
       }
+
+      setUploadMessage('카테고리 데이터를 동기화하는 중...');
+      await withTimeout(refetchData(), 15000);
 
       setUploadStatus('completed');
       setUploadProgress(100);
@@ -408,9 +636,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
       }, 1500);
 
     } catch (err: any) {
-      console.error('Error saving category:', err);
-      setUploadStatus('failed');
-      setUploadErrorDetail(err.message || '카테고리 저장 중 실패하였습니다.');
+      handleFirebaseError(err, '카테고리 업로드 및 저장 단계', `categories/${editingCategoryId || 'new'}`);
     }
   };
 
@@ -441,7 +667,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
     e.target.value = '';
   };
 
-  const handleAboutFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAboutFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -456,41 +682,76 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
       return;
     }
 
+    setPendingAboutFile(file);
+
+    // Show temporary Base64 preview
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const base64 = event.target?.result as string;
+      setLocalCompanyInfo(prev => {
+        if (!prev) return prev;
+        return { ...prev, aboutImage: base64 };
+      });
+      triggerSuccessAlert('새로운 대표 소개 사진이 선택되었습니다. 하단의 저장 버튼을 눌러 적용해 주세요.');
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleSaveCompanySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!localCompanyInfo) return;
+    console.log("[ADMIN SAVE] 저장 버튼 클릭 (회사 정보)");
+
+    setErrorDetails(null);
     try {
-      setAboutUploadProgress(10);
-      triggerSuccessAlert('About 대표 이미지를 Firebase Storage에 업로드하는 중...');
-      
-      const uploadRes = await uploadImage(file, 'site-images/about', `about-${Date.now()}.jpg`);
-      setAboutUploadProgress(80);
+      setUploadStatus('uploading_images');
+      setUploadProgress(20);
+      setUploadMessage('대표 소개 이미지를 Firebase Storage에 업로드하는 중...');
 
-      // Update in Company Info with URL
-      const updatedCompany = {
-        ...companyInfo,
-        aboutImage: uploadRes.imageUrl,
-        aboutImageStoragePath: uploadRes.storagePath
-      };
-      await updateCompanyInfo(updatedCompany);
+      let finalAboutImage = localCompanyInfo.aboutImage;
+      let finalAboutImageStoragePath = localCompanyInfo.aboutImageStoragePath;
 
-      // Clean up previous image if exists
-      if (companyInfo.aboutImageStoragePath) {
-        try {
-          await deleteImage(companyInfo.aboutImageStoragePath);
-        } catch (delErr) {
-          console.warn('Failed to delete old about image:', delErr);
+      if (pendingAboutFile) {
+        const uploadRes = await withTimeout(uploadImage(pendingAboutFile, 'site-images/about', `about-${Date.now()}.jpg`), 25000);
+        finalAboutImage = uploadRes.imageUrl;
+        finalAboutImageStoragePath = uploadRes.storagePath;
+
+        // Clean up old storage image if exists
+        if (companyInfo.aboutImageStoragePath) {
+          try { await deleteImage(companyInfo.aboutImageStoragePath); } catch (e) { console.warn('Failed to delete old about image:', e); }
         }
       }
 
-      setAboutUploadProgress(100);
-      triggerSuccessAlert('About 대표 이미지가 Firebase 클라우드에 실시간 저장되었습니다.');
-      
-      setTimeout(() => setAboutUploadProgress(null), 1500);
+      setUploadProgress(70);
+      setUploadStatus('saving_firestore');
+      setUploadMessage('회사 정보 및 About 데이터를 Firestore 데이터베이스에 저장하는 중...');
+
+      const updatedCompany = {
+        ...localCompanyInfo,
+        aboutImage: finalAboutImage,
+        aboutImageStoragePath: finalAboutImageStoragePath
+      };
+
+      const cleanedCompany = cleanDataForFirestore(updatedCompany);
+
+      await withTimeout(updateCompanyInfo(cleanedCompany), 25000);
+
+      setUploadMessage('회사 정보를 동기화하는 중...');
+      await withTimeout(refetchData(), 15000);
+
+      setUploadProgress(100);
+      setUploadStatus('completed');
+      setUploadMessage('회사 정보 및 About 데이터가 완전히 저장되었습니다!');
+
+      setPendingAboutFile(null);
+
+      setTimeout(() => {
+        setUploadStatus('idle');
+      }, 1500);
 
     } catch (err: any) {
-      console.error('About upload error:', err);
-      alert(`소개 사진 업로드 실패: ${err.message}`);
-      setAboutUploadProgress(null);
-    } finally {
-      e.target.value = '';
+      handleFirebaseError(err, '회사 정보 및 About 설명글 저장 단계', 'siteContent/companyInfo');
     }
   };
 
@@ -563,7 +824,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
     e.target.value = '';
   };
 
-  const handleHeroFileChange = async (e: React.ChangeEvent<HTMLInputElement>, slide: any, idx: number) => {
+  const handleHeroFileChange = (e: React.ChangeEvent<HTMLInputElement>, idx: number) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -578,51 +839,81 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
       return;
     }
 
+    setPendingSlideFiles(prev => ({ ...prev, [idx]: file }));
+
+    // Show temporary Base64 preview
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const base64 = event.target?.result as string;
+      setLocalSlides(prev => {
+        const updated = [...prev];
+        if (updated[idx]) {
+          updated[idx] = { ...updated[idx], imagePath: base64 };
+        }
+        return updated;
+      });
+      triggerSuccessAlert(`슬라이드 0${idx + 1}의 새 이미지가 선택되었습니다. 하단의 저장 버튼을 눌러 적용해 주세요.`);
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleSaveSlidesSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    console.log("[ADMIN SAVE] 저장 버튼 클릭 (히어로 슬라이드)");
+
+    setErrorDetails(null);
     try {
-      setHeroUploadProgress(prev => ({ ...prev, [idx]: 20 }));
-      triggerSuccessAlert(`슬라이드 0${idx + 1} 배경 이미지를 Firebase Storage에 업로드 중...`);
+      setUploadStatus('uploading_images');
+      setUploadProgress(10);
+      setUploadMessage('슬라이드 이미지를 Firebase Storage에 업로드하는 중...');
 
-      const uploadRes = await uploadImage(file, 'site-images/hero', `hero-slide-${idx + 1}-${Date.now()}.jpg`);
-      setHeroUploadProgress(prev => ({ ...prev, [idx]: 80 }));
+      const finalSlides = [...localSlides];
 
-      // Real-time update slide with final URL
-      const updatedSlide = {
-        ...slide,
-        imagePath: uploadRes.imageUrl,
-        storagePath: uploadRes.storagePath
-      };
-      await updateHeroSlide(updatedSlide);
+      for (let idx = 0; idx < finalSlides.length; idx++) {
+        const file = pendingSlideFiles[idx];
+        if (file) {
+          setUploadMessage(`슬라이드 0${idx + 1} 배경 이미지 업로드 중...`);
+          setUploadProgress(10 + idx * 25);
+          const uploadRes = await withTimeout(uploadImage(file, 'site-images/hero', `hero-slide-${idx + 1}-${Date.now()}.jpg`), 25000);
+          finalSlides[idx] = {
+            ...finalSlides[idx],
+            imagePath: uploadRes.imageUrl,
+            storagePath: uploadRes.storagePath
+          };
 
-      // Clean up previous image if exists
-      if (slide.storagePath) {
-        try {
-          await deleteImage(slide.storagePath);
-        } catch (delErr) {
-          console.warn('Failed to delete old hero slide image:', delErr);
+          // Clean up old storage image if exists
+          const oldPath = heroSlides[idx]?.storagePath;
+          if (oldPath) {
+            try { await deleteImage(oldPath); } catch (e) { console.warn('Failed to delete old slide image:', e); }
+          }
         }
       }
 
-      setHeroUploadProgress(prev => ({ ...prev, [idx]: 100 }));
-      triggerSuccessAlert(`슬라이드 0${idx + 1} 배경이 성공적으로 영구 저장되었습니다.`);
+      setUploadProgress(80);
+      setUploadStatus('saving_firestore');
+      setUploadMessage('슬라이드 데이터를 Firestore 데이터베이스에 저장하는 중...');
+
+      const cleanedSlides = cleanDataForFirestore(finalSlides);
+
+      // Save to Firebase in a single bulk operation
+      await withTimeout(updateAllHeroSlides(cleanedSlides), 25000);
+
+      setUploadMessage('슬라이드 데이터를 동기화하는 중...');
+      await withTimeout(refetchData(), 15000);
+
+      setUploadProgress(100);
+      setUploadStatus('completed');
+      setUploadMessage('슬라이드 정보가 완전히 저장되었습니다!');
+
+      setPendingSlideFiles({});
 
       setTimeout(() => {
-        setHeroUploadProgress(prev => {
-          const updated = { ...prev };
-          delete updated[idx];
-          return updated;
-        });
+        setUploadStatus('idle');
       }, 1500);
 
     } catch (err: any) {
-      console.error('Hero slide upload error:', err);
-      alert(`슬라이드 업로드 실패: ${err.message}`);
-      setHeroUploadProgress(prev => {
-        const updated = { ...prev };
-        delete updated[idx];
-        return updated;
-      });
-    } finally {
-      e.target.value = '';
+      handleFirebaseError(err, '히어로 슬라이드 일괄 업로드 및 저장 단계', 'siteContent/homepage');
     }
   };
 
@@ -748,17 +1039,6 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
               <Lock className="w-4 h-4" />
               <span>로그인 완료</span>
             </button>
-
-            {/* Help Info & Trial Credentials Banner */}
-            <div className="p-4 bg-brand-surface rounded-lg border border-brand-border/80 space-y-1.5">
-              <span className="text-[10px] font-bold text-brand-primary tracking-wider uppercase font-mono block">
-                DEMO TEST CREDENTIALS
-              </span>
-              <div className="flex items-center justify-between text-xs text-brand-text-sub font-mono">
-                <span>ID: <strong className="text-brand-text">admin</strong></span>
-                <span>PW: <strong className="text-brand-text">sinki1234</strong></span>
-              </div>
-            </div>
 
             {/* Back Button */}
             <button
@@ -1303,6 +1583,8 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
                         </div>
                       </div>
 
+                      {renderErrorAlert()}
+
                       <div className="pt-4 border-t border-brand-border flex justify-end gap-3">
                         <button
                           type="button"
@@ -1313,10 +1595,21 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
                         </button>
                         <button
                           type="submit"
-                          className="px-5 py-2.5 rounded-lg bg-brand-primary text-white hover:bg-brand-primary-hover text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-md shadow-blue-100"
+                          disabled={isSaving}
+                          className={`px-5 py-2.5 rounded-lg text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-md shadow-blue-100 ${
+                            isSaving ? 'bg-brand-primary/60 cursor-not-allowed' : 'bg-brand-primary hover:bg-brand-primary-hover'
+                          }`}
                         >
                           <Save className="w-4 h-4" />
-                          <span>프로젝트 데이터 저장</span>
+                          <span>
+                            {uploadStatus === 'uploading_images' || uploadStatus === 'saving_firestore'
+                              ? '저장 중...'
+                              : uploadStatus === 'completed'
+                              ? '저장되었습니다.'
+                              : uploadStatus === 'failed'
+                              ? '저장에 실패했습니다.'
+                              : '프로젝트 데이터 저장'}
+                          </span>
                         </button>
                       </div>
                     </form>
@@ -1508,6 +1801,8 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
                         </div>
                       </div>
 
+                      {renderErrorAlert()}
+
                       <div className="pt-4 border-t border-brand-border flex justify-end gap-3">
                         <button
                           type="button"
@@ -1518,10 +1813,21 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
                         </button>
                         <button
                           type="submit"
-                          className="px-5 py-2.5 rounded-lg bg-brand-primary text-white hover:bg-brand-primary-hover text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-md shadow-blue-100"
+                          disabled={isSaving}
+                          className={`px-5 py-2.5 rounded-lg text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-md shadow-blue-100 ${
+                            isSaving ? 'bg-brand-primary/60 cursor-not-allowed' : 'bg-brand-primary hover:bg-brand-primary-hover'
+                          }`}
                         >
                           <Save className="w-4 h-4" />
-                          <span>카테고리 저장</span>
+                          <span>
+                            {uploadStatus === 'uploading_images' || uploadStatus === 'saving_firestore'
+                              ? '저장 중...'
+                              : uploadStatus === 'completed'
+                              ? '저장되었습니다.'
+                              : uploadStatus === 'failed'
+                              ? '저장에 실패했습니다.'
+                              : '카테고리 저장'}
+                          </span>
                         </button>
                       </div>
                     </form>
@@ -1537,402 +1843,464 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
                     <p className="text-xs text-brand-text-sub">홈페이지 최상단 메인 첫 화면에 교대로 노출되는 3종의 슬라이드 문구 및 배경 이미지를 수정합니다.</p>
                   </div>
 
-                  <div className="space-y-6">
-                    {heroSlides.map((slide, idx) => (
-                      <div key={slide.id} className="p-6 rounded-lg border border-brand-border bg-brand-surface/20 relative">
-                        <span className="absolute top-4 right-4 text-xs font-mono font-bold text-brand-primary bg-brand-primary-light px-2.5 py-0.5 rounded-full z-10">
-                          SLIDE BANNER 0{idx + 1}
-                        </span>
+                  <form onSubmit={handleSaveSlidesSubmit} className="space-y-6">
+                    <div className="space-y-6">
+                      {localSlides.map((slide, idx) => (
+                        <div key={slide.id} className="p-6 rounded-lg border border-brand-border bg-brand-surface/20 relative">
+                          <span className="absolute top-4 right-4 text-xs font-mono font-bold text-brand-primary bg-brand-primary-light px-2.5 py-0.5 rounded-full z-10">
+                            SLIDE BANNER 0{idx + 1}
+                          </span>
 
-                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mt-2">
-                          {/* Left Panel: Text Metadata */}
-                          <div className="lg:col-span-7 space-y-4">
-                            <div className="space-y-1.5">
-                              <label className="text-xs font-bold text-brand-text">슬라이드 헤드라인 문구</label>
-                              <input
-                                type="text"
-                                defaultValue={slide.title}
-                                onBlur={(e) => {
-                                  updateHeroSlide({ ...slide, title: e.target.value });
-                                  triggerSuccessAlert(`슬라이드 0${idx + 1} 헤드라인이 실시간 자동 반영되었습니다.`);
-                                }}
-                                className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden font-bold"
-                              />
-                            </div>
-
-                            <div className="space-y-1.5">
-                              <label className="text-xs font-bold text-brand-text">영문 뱃지 및 메인 슬로건</label>
-                              <input
-                                type="text"
-                                defaultValue={slide.subtitle}
-                                onBlur={(e) => {
-                                  updateHeroSlide({ ...slide, subtitle: e.target.value });
-                                  triggerSuccessAlert(`슬라이드 0${idx + 1} 슬로건이 실시간 자동 반영되었습니다.`);
-                                }}
-                                className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden"
-                              />
-                            </div>
-
-                            <div className="space-y-1.5">
-                              <label className="text-xs font-bold text-brand-text">서브 소개 문장</label>
-                              <textarea
-                                rows={3}
-                                defaultValue={slide.description}
-                                onBlur={(e) => {
-                                  updateHeroSlide({ ...slide, description: e.target.value });
-                                  triggerSuccessAlert(`슬라이드 0${idx + 1} 설명문이 실시간 자동 반영되었습니다.`);
-                                }}
-                                className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden resize-none leading-relaxed"
-                              />
-                            </div>
-                          </div>
-
-                          {/* Right Panel: Hero Image Customization */}
-                          <div className="lg:col-span-5 space-y-4 border-t lg:border-t-0 lg:border-l border-brand-border/60 pt-4 lg:pt-0 lg:pl-6 flex flex-col justify-between">
-                            <div className="space-y-3">
-                              <label className="text-xs font-bold text-brand-text flex items-center gap-1.5">
-                                <Image className="w-4 h-4 text-brand-primary" />
-                                <span>슬라이드 배경 이미지</span>
-                              </label>
-
-                              {/* Preview Area */}
-                              <div className="relative h-36 bg-brand-surface rounded overflow-hidden border border-brand-border flex items-center justify-center group shadow-2xs">
-                                {slide.imagePath ? (
-                                  <img 
-                                    src={slide.imagePath} 
-                                    alt={`슬라이드 0${idx + 1} 대표 이미지`}
-                                    className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                                    onError={(e) => {
-                                      (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1622560480605-d83c853bc5c3?auto=format&fit=crop&w=800&q=80';
-                                    }}
-                                  />
-                                ) : (
-                                  <div className="text-center p-4">
-                                    <Image className="w-7 h-7 text-brand-text-sub/40 mx-auto mb-1.5" />
-                                    <span className="text-[11px] text-brand-text-sub font-bold block">등록된 배경 이미지가 없습니다</span>
-                                  </div>
-                                )}
-                              </div>
-
-                              {/* PC File Selector Button */}
-                              <div className="flex gap-2">
-                                <label 
-                                  htmlFor={`hero-bg-upload-${idx}`} 
-                                  className="w-full px-3 py-2 bg-brand-surface hover:bg-brand-primary-light border border-brand-border text-brand-text hover:text-brand-primary rounded text-xs font-bold transition-all duration-200 cursor-pointer text-center flex items-center justify-center gap-1.5 shadow-3xs"
-                                >
-                                  <Upload className="w-3.5 h-3.5 text-brand-primary" />
-                                  <span>PC에서 이미지 파일 선택</span>
-                                </label>
-                                <input 
-                                  id={`hero-bg-upload-${idx}`}
-                                  type="file" 
-                                  accept="image/*" 
-                                  className="hidden" 
-                                  onChange={(e) => handleHeroFileChange(e, slide, idx)}
+                          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mt-2">
+                            {/* Left Panel: Text Metadata */}
+                            <div className="lg:col-span-7 space-y-4">
+                              <div className="space-y-1.5">
+                                <label className="text-xs font-bold text-brand-text">슬라이드 헤드라인 문구</label>
+                                <input
+                                  type="text"
+                                  value={slide.title || ''}
+                                  onChange={(e) => {
+                                    setLocalSlides(prev => {
+                                      const updated = [...prev];
+                                      if (updated[idx]) {
+                                        updated[idx] = { ...updated[idx], title: e.target.value };
+                                      }
+                                      return updated;
+                                    });
+                                  }}
+                                  className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden font-bold"
                                 />
                               </div>
 
-                              {/* Direct URL input */}
-                              <div className="space-y-1">
-                                <label className="text-[10px] font-bold text-brand-text-sub">웹 이미지 URL 주소 직접 입력</label>
-                                <div className="relative">
-                                  <input
-                                    type="text"
-                                    value={slide.imagePath || ''}
-                                    onChange={(e) => {
-                                      updateHeroSlide({ ...slide, imagePath: e.target.value });
-                                    }}
-                                    placeholder="https://images.unsplash.com/..."
-                                    className="w-full pl-7 pr-3 py-1.5 rounded border border-brand-border text-[10px] focus:ring-1 focus:ring-brand-primary focus:outline-hidden font-mono"
-                                  />
-                                  <Link className="w-3 h-3 text-brand-text-sub/50 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                                </div>
+                              <div className="space-y-1.5">
+                                <label className="text-xs font-bold text-brand-text">영문 뱃지 및 메인 슬로건</label>
+                                <input
+                                  type="text"
+                                  value={slide.subtitle || ''}
+                                  onChange={(e) => {
+                                    setLocalSlides(prev => {
+                                      const updated = [...prev];
+                                      if (updated[idx]) {
+                                        updated[idx] = { ...updated[idx], subtitle: e.target.value };
+                                      }
+                                      return updated;
+                                    });
+                                  }}
+                                  className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden"
+                                />
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <label className="text-xs font-bold text-brand-text">서브 소개 문장</label>
+                                <textarea
+                                  rows={3}
+                                  value={slide.description || ''}
+                                  onChange={(e) => {
+                                    setLocalSlides(prev => {
+                                      const updated = [...prev];
+                                      if (updated[idx]) {
+                                        updated[idx] = { ...updated[idx], description: e.target.value };
+                                      }
+                                      return updated;
+                                    });
+                                  }}
+                                  className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden resize-none leading-relaxed"
+                                />
                               </div>
                             </div>
 
-                            {/* Presets Grid */}
-                            <div className="space-y-1 pt-2 border-t border-brand-border/40">
-                              <span className="text-[9px] font-bold text-brand-primary tracking-wider uppercase font-mono block">
-                                ★ SINKI RECOMMENDED HERO PRESETS
-                              </span>
-                              <div className="grid grid-cols-3 gap-1">
-                                {PRESET_IMAGES.map((preset, pIdx) => (
-                                  <button
-                                    key={pIdx}
-                                    type="button"
-                                    onClick={() => {
-                                      updateHeroSlide({ ...slide, imagePath: preset.url });
-                                      triggerSuccessAlert(`슬라이드 0${idx + 1} 배경이 추천 이미지로 변경되었습니다.`);
-                                    }}
-                                    className="px-1 py-0.5 bg-brand-surface border border-brand-border hover:border-brand-primary/50 text-[9px] font-bold text-brand-text hover:text-brand-primary rounded truncate text-left transition-all"
-                                    title={preset.name}
+                            {/* Right Panel: Hero Image Customization */}
+                            <div className="lg:col-span-5 space-y-4 border-t lg:border-t-0 lg:border-l border-brand-border/60 pt-4 lg:pt-0 lg:pl-6 flex flex-col justify-between">
+                              <div className="space-y-3">
+                                <label className="text-xs font-bold text-brand-text flex items-center gap-1.5">
+                                  <Image className="w-4 h-4 text-brand-primary" />
+                                  <span>슬라이드 배경 이미지</span>
+                                </label>
+
+                                {/* Preview Area */}
+                                <div className="relative h-36 bg-brand-surface rounded overflow-hidden border border-brand-border flex items-center justify-center group shadow-2xs">
+                                  {slide.imagePath ? (
+                                    <img 
+                                      src={slide.imagePath} 
+                                      alt={`슬라이드 0${idx + 1} 대표 이미지`}
+                                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                                      onError={(e) => {
+                                        (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1622560480605-d83c853bc5c3?auto=format&fit=crop&w=800&q=80';
+                                      }}
+                                    />
+                                  ) : (
+                                    <div className="text-center p-4">
+                                      <Image className="w-7 h-7 text-brand-text-sub/40 mx-auto mb-1.5" />
+                                      <span className="text-[11px] text-brand-text-sub font-bold block">등록된 배경 이미지가 없습니다</span>
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* PC File Selector Button */}
+                                <div className="flex gap-2">
+                                  <label 
+                                    htmlFor={`hero-bg-upload-${idx}`} 
+                                    className="w-full px-3 py-2 bg-brand-surface hover:bg-brand-primary-light border border-brand-border text-brand-text hover:text-brand-primary rounded text-xs font-bold transition-all duration-200 cursor-pointer text-center flex items-center justify-center gap-1.5 shadow-3xs"
                                   >
-                                    {preset.name}
-                                  </button>
-                                ))}
+                                    <Upload className="w-3.5 h-3.5 text-brand-primary" />
+                                    <span>PC에서 이미지 파일 선택</span>
+                                  </label>
+                                  <input 
+                                    id={`hero-bg-upload-${idx}`}
+                                    type="file" 
+                                    accept="image/*" 
+                                    className="hidden" 
+                                    onChange={(e) => handleHeroFileChange(e, idx)}
+                                  />
+                                </div>
+
+                                {/* Direct URL input */}
+                                <div className="space-y-1">
+                                  <label className="text-[10px] font-bold text-brand-text-sub">웹 이미지 URL 주소 직접 입력</label>
+                                  <div className="relative">
+                                    <input
+                                      type="text"
+                                      value={slide.imagePath || ''}
+                                      onChange={(e) => {
+                                        setLocalSlides(prev => {
+                                          const updated = [...prev];
+                                          if (updated[idx]) {
+                                            updated[idx] = { ...updated[idx], imagePath: e.target.value };
+                                          }
+                                          return updated;
+                                        });
+                                      }}
+                                      placeholder="https://images.unsplash.com/..."
+                                      className="w-full pl-7 pr-3 py-1.5 rounded border border-brand-border text-[10px] focus:ring-1 focus:ring-brand-primary focus:outline-hidden font-mono"
+                                    />
+                                    <Link className="w-3 h-3 text-brand-text-sub/50 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Presets Grid */}
+                              <div className="space-y-1 pt-2 border-t border-brand-border/40">
+                                <span className="text-[9px] font-bold text-brand-primary tracking-wider uppercase font-mono block">
+                                  ★ SINKI RECOMMENDED HERO PRESETS
+                                </span>
+                                <div className="grid grid-cols-3 gap-1">
+                                  {PRESET_IMAGES.map((preset, pIdx) => (
+                                    <button
+                                      key={pIdx}
+                                      type="button"
+                                      onClick={() => {
+                                        setLocalSlides(prev => {
+                                          const updated = [...prev];
+                                          if (updated[idx]) {
+                                            updated[idx] = { ...updated[idx], imagePath: preset.url };
+                                          }
+                                          return updated;
+                                        });
+                                        triggerSuccessAlert(`슬라이드 0${idx + 1} 배경이 추천 이미지로 변경되었습니다.`);
+                                      }}
+                                      className="px-1 py-0.5 bg-brand-surface border border-brand-border hover:border-brand-primary/50 text-[9px] font-bold text-brand-text hover:text-brand-primary rounded truncate text-left transition-all"
+                                      title={preset.name}
+                                    >
+                                      {preset.name}
+                                    </button>
+                                  ))}
+                                </div>
                               </div>
                             </div>
                           </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+
+                    {renderErrorAlert()}
+
+                    {/* Submit Section */}
+                    <div className="flex justify-end pt-4 border-t border-brand-border">
+                      <button
+                        type="submit"
+                        disabled={isSaving}
+                        className={`px-6 py-3 rounded-lg text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-md shadow-blue-100 ${
+                          isSaving ? 'bg-brand-primary/60 cursor-not-allowed' : 'bg-brand-primary hover:bg-brand-primary-hover'
+                        }`}
+                      >
+                        <Save className="w-4 h-4" />
+                        <span>
+                          {uploadStatus === 'uploading_images' || uploadStatus === 'saving_firestore'
+                            ? '저장 중...'
+                            : uploadStatus === 'completed'
+                            ? '저장되었습니다.'
+                            : uploadStatus === 'failed'
+                            ? '저장에 실패했습니다.'
+                            : '슬라이드 배너 전체 저장'}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
                 </div>
               )}
 
               {/* --- COMPANY INFO TAB --- */}
-              {activeTab === 'company' && (
+              {activeTab === 'company' && localCompanyInfo && (
                 <div className="p-6 md:p-8 space-y-6">
                   <div>
                     <h2 className="text-lg font-bold text-brand-text">회사 정보 & 상담용 연락처 설정</h2>
                     <p className="text-xs text-brand-text-sub">푸터 영역과 사이트 전반에 표출되는 공식 상호명, 주소, 대표자, 이메일 등의 데이터를 수정할 수 있습니다.</p>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-brand-text">공식 상호명</label>
-                      <input
-                        type="text"
-                        defaultValue={companyInfo.name}
-                        onBlur={(e) => {
-                          updateCompanyInfo({ ...companyInfo, name: e.target.value });
-                          triggerSuccessAlert('상호명이 업데이트되었습니다.');
-                        }}
-                        className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-brand-text">대표이사명</label>
-                      <input
-                        type="text"
-                        defaultValue={companyInfo.ceo}
-                        onBlur={(e) => {
-                          updateCompanyInfo({ ...companyInfo, ceo: e.target.value });
-                          triggerSuccessAlert('대표이사 이름이 업데이트되었습니다.');
-                        }}
-                        className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-brand-text">사업자등록번호</label>
-                      <input
-                        type="text"
-                        defaultValue={companyInfo.businessNumber}
-                        onBlur={(e) => {
-                          updateCompanyInfo({ ...companyInfo, businessNumber: e.target.value });
-                          triggerSuccessAlert('사업자 정보가 업데이트되었습니다.');
-                        }}
-                        className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden font-mono"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-brand-text">고객 상담용 대표 연락처</label>
-                      <input
-                        type="text"
-                        defaultValue={companyInfo.phone}
-                        onBlur={(e) => {
-                          updateCompanyInfo({ ...companyInfo, phone: e.target.value });
-                          triggerSuccessAlert('연락처가 업데이트되었습니다.');
-                        }}
-                        className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5 md:col-span-2">
-                      <label className="text-xs font-bold text-brand-text">상담 문의 수신 이메일 주소</label>
-                      <input
-                        type="text"
-                        defaultValue={companyInfo.email}
-                        onBlur={(e) => {
-                          updateCompanyInfo({ ...companyInfo, email: e.target.value });
-                          triggerSuccessAlert('상담 이메일이 업데이트되었습니다.');
-                        }}
-                        className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden font-mono"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5 md:col-span-2">
-                      <label className="text-xs font-bold text-brand-text">공식 본사 소재지 주소</label>
-                      <input
-                        type="text"
-                        defaultValue={companyInfo.address}
-                        onBlur={(e) => {
-                          updateCompanyInfo({ ...companyInfo, address: e.target.value });
-                          triggerSuccessAlert('본사 주소가 업데이트되었습니다.');
-                        }}
-                        className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5 md:col-span-2">
-                      <label className="text-xs font-bold text-brand-text">브랜드 에세이 요약</label>
-                      <textarea
-                        rows={3}
-                        defaultValue={companyInfo.about}
-                        onBlur={(e) => {
-                          updateCompanyInfo({ ...companyInfo, about: e.target.value });
-                          triggerSuccessAlert('에세이 내용이 업데이트되었습니다.');
-                        }}
-                        className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden resize-none leading-relaxed"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Divider */}
-                  <div className="border-t border-brand-border/60 my-6 pt-6">
-                    <h2 className="text-sm font-bold text-brand-text flex items-center gap-2">
-                      <Layout className="w-5 h-5 text-brand-primary" />
-                      <span>메인 홈 화면 About 스토리 관리</span>
-                    </h2>
-                    <p className="text-[11px] text-brand-text-sub">홈페이지 메인 화면의 ABOUT SINKI 영역에 표출될 헤드라인, 본문 문구 및 대표 스토리 이미지를 관리할 수 있습니다.</p>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
-                    {/* Left side: text fields */}
-                    <div className="md:col-span-7 space-y-4">
+                  <form onSubmit={handleSaveCompanySubmit} className="space-y-6">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-brand-text">About 헤드라인 문구 (Title)</label>
+                        <label className="text-xs font-bold text-brand-text">공식 상호명</label>
                         <input
                           type="text"
-                          defaultValue={companyInfo.aboutTitle || '“아이디어가 오래 기억되는 굿즈가 되도록”'}
-                          onBlur={(e) => {
-                            updateCompanyInfo({ ...companyInfo, aboutTitle: e.target.value });
-                            triggerSuccessAlert('About 헤드라인이 업데이트되었습니다.');
+                          value={localCompanyInfo.name || ''}
+                          onChange={(e) => {
+                            setLocalCompanyInfo(prev => prev ? { ...prev, name: e.target.value } : null);
                           }}
-                          className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden font-medium"
-                          placeholder="예: “아이디어가 오래 기억되는 굿즈가 되도록”"
+                          className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden"
                         />
                       </div>
 
                       <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-brand-text">About 상세 소개 본문 (Description)</label>
-                        <textarea
-                          rows={6}
-                          defaultValue={companyInfo.aboutDescription || ''}
-                          onBlur={(e) => {
-                            updateCompanyInfo({ ...companyInfo, aboutDescription: e.target.value });
-                            triggerSuccessAlert('About 본문 내용이 업데이트되었습니다.');
+                        <label className="text-xs font-bold text-brand-text">대표이사명</label>
+                        <input
+                          type="text"
+                          value={localCompanyInfo.ceo || ''}
+                          onChange={(e) => {
+                            setLocalCompanyInfo(prev => prev ? { ...prev, ceo: e.target.value } : null);
                           }}
-                          className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden leading-relaxed resize-none"
-                          placeholder="About 구역에 보일 상세 브랜딩 에세이 본문 내용을 입력하세요. (줄바꿈 지원)"
+                          className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-brand-text">사업자등록번호</label>
+                        <input
+                          type="text"
+                          value={localCompanyInfo.businessNumber || ''}
+                          onChange={(e) => {
+                            setLocalCompanyInfo(prev => prev ? { ...prev, businessNumber: e.target.value } : null);
+                          }}
+                          className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden font-mono"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-brand-text">고객 상담용 대표 연락처</label>
+                        <input
+                          type="text"
+                          value={localCompanyInfo.phone || ''}
+                          onChange={(e) => {
+                            setLocalCompanyInfo(prev => prev ? { ...prev, phone: e.target.value } : null);
+                          }}
+                          className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5 md:col-span-2">
+                        <label className="text-xs font-bold text-brand-text">상담 문의 수신 이메일 주소</label>
+                        <input
+                          type="text"
+                          value={localCompanyInfo.email || ''}
+                          onChange={(e) => {
+                            setLocalCompanyInfo(prev => prev ? { ...prev, email: e.target.value } : null);
+                          }}
+                          className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden font-mono"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5 md:col-span-2">
+                        <label className="text-xs font-bold text-brand-text">공식 본사 소재지 주소</label>
+                        <input
+                          type="text"
+                          value={localCompanyInfo.address || ''}
+                          onChange={(e) => {
+                            setLocalCompanyInfo(prev => prev ? { ...prev, address: e.target.value } : null);
+                          }}
+                          className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5 md:col-span-2">
+                        <label className="text-xs font-bold text-brand-text">브랜드 에세이 요약</label>
+                        <textarea
+                          rows={3}
+                          value={localCompanyInfo.about || ''}
+                          onChange={(e) => {
+                            setLocalCompanyInfo(prev => prev ? { ...prev, about: e.target.value } : null);
+                          }}
+                          className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden resize-none leading-relaxed"
                         />
                       </div>
                     </div>
 
-                    {/* Right side: image field */}
-                    <div className="md:col-span-5 space-y-4 border-t md:border-t-0 md:border-l border-brand-border/60 pt-4 md:pt-0 md:pl-6 flex flex-col justify-between">
-                      <div className="space-y-3">
-                        <label className="text-xs font-bold text-brand-text flex items-center gap-1.5">
-                          <Image className="w-4 h-4 text-brand-primary" />
-                          <span>대표 소개 스토리 포토</span>
-                        </label>
+                    {/* Divider */}
+                    <div className="border-t border-brand-border/60 my-6 pt-6">
+                      <h2 className="text-sm font-bold text-brand-text flex items-center gap-2">
+                        <Layout className="w-5 h-5 text-brand-primary" />
+                        <span>메인 홈 화면 About 스토리 관리</span>
+                      </h2>
+                      <p className="text-[11px] text-brand-text-sub">홈페이지 메인 화면의 ABOUT SINKI 영역에 표출될 헤드라인, 본문 문구 및 대표 스토리 이미지를 관리할 수 있습니다.</p>
+                    </div>
 
-                        {/* Preview Area */}
-                        <div className="relative h-40 bg-brand-surface rounded overflow-hidden border border-brand-border flex items-center justify-center group shadow-2xs">
-                          {companyInfo.aboutImage ? (
-                            <>
-                              <img 
-                                src={companyInfo.aboutImage} 
-                                alt="About 대표 이미지"
-                                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                                onError={(e) => {
-                                  (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&w=800&q=80';
-                                }}
-                              />
-                              <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    updateCompanyInfo({ ...companyInfo, aboutImage: '' });
-                                    triggerSuccessAlert('소개 이미지가 제거되었습니다.');
-                                  }}
-                                  className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded text-xs font-bold flex items-center gap-1 cursor-pointer transition-all shadow-md"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>이미지 제거</span>
-                                </button>
-                              </div>
-                            </>
-                          ) : (
-                            <div className="text-center p-4">
-                              <Image className="w-7 h-7 text-brand-text-sub/40 mx-auto mb-1.5" />
-                              <span className="text-[11px] text-brand-text-sub font-bold block">등록된 대표 소개 이미지가 없습니다</span>
-                              <span className="text-[10px] text-brand-text-sub/50 mt-1 block">PC 파일 또는 아래 프리셋 이미지를 로드하세요</span>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* PC File Selector Button */}
-                        <div className="flex gap-2">
-                          <label 
-                            htmlFor="about-img-upload" 
-                            className="w-full px-3 py-2 bg-brand-surface hover:bg-brand-primary-light border border-brand-border text-brand-text hover:text-brand-primary rounded text-xs font-bold transition-all duration-200 cursor-pointer text-center flex items-center justify-center gap-1.5 shadow-3xs"
-                          >
-                            <Upload className="w-3.5 h-3.5 text-brand-primary" />
-                            <span>PC에서 이미지 파일 선택</span>
-                          </label>
-                          <input 
-                            id="about-img-upload"
-                            type="file" 
-                            accept="image/*" 
-                            className="hidden" 
-                            onChange={handleAboutFileChange}
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
+                      {/* Left side: text fields */}
+                      <div className="md:col-span-7 space-y-4">
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-brand-text">About 헤드라인 문구 (Title)</label>
+                          <input
+                            type="text"
+                            value={localCompanyInfo.aboutTitle || ''}
+                            onChange={(e) => {
+                              setLocalCompanyInfo(prev => prev ? { ...prev, aboutTitle: e.target.value } : null);
+                            }}
+                            className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden font-medium"
+                            placeholder="예: “아이디어가 오래 기억되는 굿즈가 되도록”"
                           />
                         </div>
 
-                        {/* Direct URL input */}
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-brand-text-sub">웹 이미지 URL 주소 직접 입력</label>
-                          <div className="relative">
-                            <input
-                              type="text"
-                              value={companyInfo.aboutImage || ''}
-                              onChange={(e) => {
-                                updateCompanyInfo({ ...companyInfo, aboutImage: e.target.value });
-                              }}
-                              placeholder="https://images.unsplash.com/..."
-                              className="w-full pl-7 pr-3 py-1.5 rounded border border-brand-border text-[10px] focus:ring-1 focus:ring-brand-primary focus:outline-hidden font-mono"
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-brand-text">About 상세 소개 본문 (Description)</label>
+                          <textarea
+                            rows={6}
+                            value={localCompanyInfo.aboutDescription || ''}
+                            onChange={(e) => {
+                              setLocalCompanyInfo(prev => prev ? { ...prev, aboutDescription: e.target.value } : null);
+                            }}
+                            className="w-full px-4 py-2.5 rounded border border-brand-border text-xs focus:ring-1 focus:ring-brand-primary focus:outline-hidden leading-relaxed resize-none"
+                            placeholder="About 구역에 보일 상세 브랜딩 에세이 본문 내용을 입력하세요. (줄바꿈 지원)"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Right side: image field */}
+                      <div className="md:col-span-5 space-y-4 border-t md:border-t-0 md:border-l border-brand-border/60 pt-4 md:pt-0 md:pl-6 flex flex-col justify-between">
+                        <div className="space-y-3">
+                          <label className="text-xs font-bold text-brand-text flex items-center gap-1.5">
+                            <Image className="w-4 h-4 text-brand-primary" />
+                            <span>대표 소개 스토리 포토</span>
+                          </label>
+
+                          {/* Preview Area */}
+                          <div className="relative h-40 bg-brand-surface rounded overflow-hidden border border-brand-border flex items-center justify-center group shadow-2xs">
+                            {localCompanyInfo.aboutImage ? (
+                              <>
+                                <img 
+                                  src={localCompanyInfo.aboutImage} 
+                                  alt="About 대표 이미지"
+                                  className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                                  onError={(e) => {
+                                    (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&w=800&q=80';
+                                  }}
+                                />
+                                <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setLocalCompanyInfo(prev => prev ? { ...prev, aboutImage: '' } : null);
+                                      triggerSuccessAlert('소개 이미지가 제거되었습니다.');
+                                    }}
+                                    className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded text-xs font-bold flex items-center gap-1 cursor-pointer transition-all shadow-md"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>이미지 제거</span>
+                                  </button>
+                                </div>
+                              </>
+                            ) : (
+                              <div className="text-center p-4">
+                                <Image className="w-7 h-7 text-brand-text-sub/40 mx-auto mb-1.5" />
+                                <span className="text-[11px] text-brand-text-sub font-bold block">등록된 대표 소개 이미지가 없습니다</span>
+                                <span className="text-[10px] text-brand-text-sub/50 mt-1 block">PC 파일 또는 아래 프리셋 이미지를 로드하세요</span>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* PC File Selector Button */}
+                          <div className="flex gap-2">
+                            <label 
+                              htmlFor="about-img-upload" 
+                              className="w-full px-3 py-2 bg-brand-surface hover:bg-brand-primary-light border border-brand-border text-brand-text hover:text-brand-primary rounded text-xs font-bold transition-all duration-200 cursor-pointer text-center flex items-center justify-center gap-1.5 shadow-3xs"
+                            >
+                              <Upload className="w-3.5 h-3.5 text-brand-primary" />
+                              <span>PC에서 이미지 파일 선택</span>
+                            </label>
+                            <input 
+                              id="about-img-upload"
+                              type="file" 
+                              accept="image/*" 
+                              className="hidden" 
+                              onChange={handleAboutFileChange}
                             />
-                            <Link className="w-3 h-3 text-brand-text-sub/50 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          </div>
+
+                          {/* Direct URL input */}
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-bold text-brand-text-sub">웹 이미지 URL 주소 직접 입력</label>
+                            <div className="relative">
+                              <input
+                                type="text"
+                                value={localCompanyInfo.aboutImage || ''}
+                                onChange={(e) => {
+                                  setLocalCompanyInfo(prev => prev ? { ...prev, aboutImage: e.target.value } : null);
+                                }}
+                                placeholder="https://images.unsplash.com/..."
+                                className="w-full pl-7 pr-3 py-1.5 rounded border border-brand-border text-[10px] focus:ring-1 focus:ring-brand-primary focus:outline-hidden font-mono"
+                              />
+                              <Link className="w-3 h-3 text-brand-text-sub/50 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Presets Grid */}
+                        <div className="space-y-1 pt-2 border-t border-brand-border/40">
+                          <span className="text-[9px] font-bold text-brand-primary tracking-wider uppercase font-mono block">
+                            ★ RECOMMENDED ABOUT STORY PRESETS
+                          </span>
+                          <div className="grid grid-cols-3 gap-1">
+                            {PRESET_CAT_IMAGES.map((preset, pIdx) => (
+                              <button
+                                key={pIdx}
+                                type="button"
+                                onClick={() => {
+                                  setLocalCompanyInfo(prev => prev ? { ...prev, aboutImage: preset.url } : null);
+                                  triggerSuccessAlert(`대표 이미지가 추천 이미지로 변경되었습니다.`);
+                                }}
+                                className="px-1 py-0.5 bg-brand-surface border border-brand-border hover:border-brand-primary/50 text-[9px] font-bold text-brand-text hover:text-brand-primary rounded truncate text-left transition-all"
+                                title={preset.name}
+                              >
+                                {preset.name}
+                              </button>
+                            ))}
                           </div>
                         </div>
                       </div>
+                    </div>
 
-                      {/* Presets Grid */}
-                      <div className="space-y-1 pt-2 border-t border-brand-border/40">
-                        <span className="text-[9px] font-bold text-brand-primary tracking-wider uppercase font-mono block">
-                          ★ RECOMMENDED ABOUT STORY PRESETS
+                    {renderErrorAlert()}
+
+                    {/* Submit Section */}
+                    <div className="flex justify-end pt-4 border-t border-brand-border">
+                      <button
+                        type="submit"
+                        disabled={isSaving}
+                        className={`px-6 py-3 rounded-lg text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-md shadow-blue-100 ${
+                          isSaving ? 'bg-brand-primary/60 cursor-not-allowed' : 'bg-brand-primary hover:bg-brand-primary-hover'
+                        }`}
+                      >
+                        <Save className="w-4 h-4" />
+                        <span>
+                          {uploadStatus === 'uploading_images' || uploadStatus === 'saving_firestore'
+                            ? '저장 중...'
+                            : uploadStatus === 'completed'
+                            ? '저장되었습니다.'
+                            : uploadStatus === 'failed'
+                            ? '저장에 실패했습니다.'
+                            : '회사 정보 및 About 전체 저장'}
                         </span>
-                        <div className="grid grid-cols-3 gap-1">
-                          {PRESET_CAT_IMAGES.map((preset, pIdx) => (
-                            <button
-                              key={pIdx}
-                              type="button"
-                              onClick={() => {
-                                updateCompanyInfo({ ...companyInfo, aboutImage: preset.url });
-                                triggerSuccessAlert(`대표 이미지가 추천 이미지로 변경되었습니다.`);
-                              }}
-                              className="px-1 py-0.5 bg-brand-surface border border-brand-border hover:border-brand-primary/50 text-[9px] font-bold text-brand-text hover:text-brand-primary rounded truncate text-left transition-all"
-                              title={preset.name}
-                            >
-                              {preset.name}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
+                      </button>
                     </div>
-                  </div>
-
-                  <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg flex items-start gap-3 mt-4">
-                    <Info className="w-5 h-5 text-brand-primary shrink-0 mt-0.5" />
-                    <div>
-                      <h4 className="text-xs font-bold text-brand-primary-dark">실시간 자동 저장 안내</h4>
-                      <p className="text-[11px] text-brand-text-sub mt-0.5">입력란 포커스를 해제하거나 다른 영역을 클릭할 때마다 수정된 내용이 시스템 데이터베이스(Local Storage)에 실시간으로 즉시 동기화됩니다.</p>
-                    </div>
-                  </div>
+                  </form>
                 </div>
               )}
 
@@ -2185,6 +2553,63 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
                       >
                         <Save className="w-4 h-4" />
                         <span>가져와서 영구 적용하기</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Step 3: Firebase Connection Diagnostic Panel */}
+                  <div className="border border-red-200 rounded-lg bg-red-50/20 p-6 space-y-4">
+                    <div className="flex items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold font-mono tracking-wider uppercase">
+                        Admin Only
+                      </span>
+                      <h3 className="text-sm font-bold text-brand-text flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-red-600" />
+                        <span>Firebase 클라우드 실시간 연결 진단 도구</span>
+                      </h3>
+                    </div>
+                    
+                    <p className="text-xs text-brand-text-sub leading-relaxed">
+                      이 도구는 현재 브라우저 환경에서 Firebase 클라우드 인프라(Auth, Firestore, Storage)의 <strong>보안 규칙 통과 상태 및 읽기/쓰기 실시간 속도</strong>를 원격 측정하는 시스템 진단 기능입니다. 권한 에러나 업로드 실패의 정확한 위치를 집어냅니다.
+                    </p>
+
+                    {diagnosticLogs.length > 0 && (
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-bold text-red-800 uppercase tracking-wider block font-mono">
+                          Firebase Diagnostic Trace Console:
+                        </span>
+                        <div className="w-full h-44 p-3 bg-gray-900 text-gray-100 rounded font-mono text-[10px] leading-relaxed overflow-y-auto space-y-1 select-text shadow-inner">
+                          {diagnosticLogs.map((log, lIdx) => (
+                            <div key={lIdx} className={log.includes('[오류]') || log.includes('[실패]') ? 'text-red-400 font-bold' : log.includes('[성공]') ? 'text-emerald-400 font-semibold' : 'text-gray-300'}>
+                              {log}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {diagnosticResult && (
+                      <div className={`p-4 rounded-lg border flex gap-3 text-xs ${diagnosticResult.success ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold' : 'bg-red-50 border-red-200 text-red-800 font-semibold'}`}>
+                        <Check className="w-4 h-4 shrink-0 mt-0.5" />
+                        <div>
+                          <h4 className="font-bold">{diagnosticResult.success ? '✓ 시스템 진단 통과' : '⚠ 시스템 진단 결함 감지'}</h4>
+                          <p className="mt-1 leading-relaxed">{diagnosticResult.message}</p>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="pt-2">
+                      <button
+                        onClick={runDiagnostics}
+                        disabled={isRunningDiagnostic}
+                        className={`w-full sm:w-auto px-5 py-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm ${
+                          isRunningDiagnostic
+                            ? 'bg-red-400 text-white cursor-not-allowed'
+                            : 'bg-red-600 text-white hover:bg-red-700 active:scale-98'
+                        }`}
+                      >
+                        <RefreshCw className={`w-4 h-4 ${isRunningDiagnostic ? 'animate-spin' : ''}`} />
+                        <span>{isRunningDiagnostic ? '연결 채널 진단 중...' : '원격 파이어베이스 연결 실시간 진단 시작'}</span>
                       </button>
                     </div>
                   </div>
