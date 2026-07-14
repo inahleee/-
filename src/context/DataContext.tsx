@@ -35,62 +35,119 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [companyInfo, setCompanyInfo] = useState<typeof COMPANY_INFO>(COMPANY_INFO);
   const [isAdminMode, setIsAdminMode] = useState<boolean>(false);
 
-  // Load from local storage or defaults on mount
+  // Sync state helper to backend
+  const syncToBackend = async (data: {
+    portfolioItems: PortfolioItem[];
+    categoryItems: CategoryItem[];
+    heroSlides: HeroSlide[];
+    companyInfo: typeof COMPANY_INFO;
+  }) => {
+    try {
+      await fetch('/api/site-data', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(data),
+      });
+    } catch (err) {
+      console.error('Failed to sync changes to backend:', err);
+    }
+  };
+
+  // Load from local storage or defaults on mount, then sync with backend
   useEffect(() => {
-    const storedPortfolio = localStorage.getItem('sinki_portfolio');
-    const storedCategories = localStorage.getItem('sinki_categories');
-    const storedSlides = localStorage.getItem('sinki_slides');
-    const storedCompanyInfo = localStorage.getItem('sinki_company_info');
-    const storedAdmin = localStorage.getItem('sinki_admin_mode');
+    const loadAllData = async () => {
+      const storedPortfolio = localStorage.getItem('sinki_portfolio');
+      const storedCategories = localStorage.getItem('sinki_categories');
+      const storedSlides = localStorage.getItem('sinki_slides');
+      const storedCompanyInfo = localStorage.getItem('sinki_company_info');
+      const storedAdmin = localStorage.getItem('sinki_admin_mode');
 
-    if (storedPortfolio) {
-      setPortfolioItems(JSON.parse(storedPortfolio));
-    } else {
-      setPortfolioItems(PORTFOLIO_DATA);
-    }
+      // Set initial state from localStorage or static defaults (fast load)
+      if (storedPortfolio) {
+        setPortfolioItems(JSON.parse(storedPortfolio));
+      } else {
+        setPortfolioItems(PORTFOLIO_DATA);
+      }
 
-    if (storedCategories) {
-      setCategoryItems(JSON.parse(storedCategories));
-    } else {
-      setCategoryItems(BUSINESS_CATEGORIES);
-    }
+      if (storedCategories) {
+        setCategoryItems(JSON.parse(storedCategories));
+      } else {
+        setCategoryItems(BUSINESS_CATEGORIES);
+      }
 
-    if (storedSlides) {
-      setHeroSlides(JSON.parse(storedSlides));
-    } else {
-      setHeroSlides(HERO_SLIDES);
-    }
+      if (storedSlides) {
+        setHeroSlides(JSON.parse(storedSlides));
+      } else {
+        setHeroSlides(HERO_SLIDES);
+      }
 
-    if (storedCompanyInfo) {
-      setCompanyInfo(JSON.parse(storedCompanyInfo));
-    } else {
-      setCompanyInfo(COMPANY_INFO);
-    }
+      if (storedCompanyInfo) {
+        setCompanyInfo(JSON.parse(storedCompanyInfo));
+      } else {
+        setCompanyInfo(COMPANY_INFO);
+      }
 
-    if (storedAdmin) {
-      setIsAdminMode(JSON.parse(storedAdmin));
-    }
+      if (storedAdmin) {
+        setIsAdminMode(JSON.parse(storedAdmin));
+      }
+
+      // Fetch dynamic content from server backend to override
+      try {
+        const res = await fetch('/api/site-data');
+        if (res.ok) {
+          const remote = await res.json();
+          if (remote && Object.keys(remote).length > 0) {
+            if (remote.portfolioItems) {
+              setPortfolioItems(remote.portfolioItems);
+              localStorage.setItem('sinki_portfolio', JSON.stringify(remote.portfolioItems));
+            }
+            if (remote.categoryItems) {
+              setCategoryItems(remote.categoryItems);
+              localStorage.setItem('sinki_categories', JSON.stringify(remote.categoryItems));
+            }
+            if (remote.heroSlides) {
+              setHeroSlides(remote.heroSlides);
+              localStorage.setItem('sinki_slides', JSON.stringify(remote.heroSlides));
+            }
+            if (remote.companyInfo) {
+              setCompanyInfo(remote.companyInfo);
+              localStorage.setItem('sinki_company_info', JSON.stringify(remote.companyInfo));
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Could not load dynamic data from server. Using local/static fallback.', err);
+      }
+    };
+
+    loadAllData();
   }, []);
 
-  // Sync state helpers to localStorage
-  const savePortfolio = (items: PortfolioItem[]) => {
+  // Sync state helpers to localStorage & Backend
+  const savePortfolio = async (items: PortfolioItem[]) => {
     setPortfolioItems(items);
     localStorage.setItem('sinki_portfolio', JSON.stringify(items));
+    await syncToBackend({ portfolioItems: items, categoryItems, heroSlides, companyInfo });
   };
 
-  const saveCategories = (items: CategoryItem[]) => {
+  const saveCategories = async (items: CategoryItem[]) => {
     setCategoryItems(items);
     localStorage.setItem('sinki_categories', JSON.stringify(items));
+    await syncToBackend({ portfolioItems, categoryItems: items, heroSlides, companyInfo });
   };
 
-  const saveSlides = (slides: HeroSlide[]) => {
+  const saveSlides = async (slides: HeroSlide[]) => {
     setHeroSlides(slides);
     localStorage.setItem('sinki_slides', JSON.stringify(slides));
+    await syncToBackend({ portfolioItems, categoryItems, heroSlides: slides, companyInfo });
   };
 
-  const saveCompanyInfo = (info: typeof COMPANY_INFO) => {
+  const saveCompanyInfo = async (info: typeof COMPANY_INFO) => {
     setCompanyInfo(info);
     localStorage.setItem('sinki_company_info', JSON.stringify(info));
+    await syncToBackend({ portfolioItems, categoryItems, heroSlides, companyInfo: info });
   };
 
   const handleSetIsAdminMode = (admin: boolean) => {
@@ -142,7 +199,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   };
 
   // Reset helper
-  const resetToDefault = () => {
+  const resetToDefault = async () => {
     localStorage.removeItem('sinki_portfolio');
     localStorage.removeItem('sinki_categories');
     localStorage.removeItem('sinki_slides');
@@ -152,6 +209,14 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     setCategoryItems(BUSINESS_CATEGORIES);
     setHeroSlides(HERO_SLIDES);
     setCompanyInfo(COMPANY_INFO);
+
+    // Reset on server too
+    await syncToBackend({
+      portfolioItems: PORTFOLIO_DATA,
+      categoryItems: BUSINESS_CATEGORIES,
+      heroSlides: HERO_SLIDES,
+      companyInfo: COMPANY_INFO
+    });
   };
 
   return (
