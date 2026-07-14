@@ -1,11 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useData } from '../context/DataContext';
 import { PortfolioItem, CategoryItem } from '../types';
 import { 
   Save, Plus, Trash2, Edit, RefreshCw, Sliders, Folder, 
   Settings, LogOut, Check, Eye, Info, FileText, AlertTriangle, Layout,
-  Lock, EyeOff, Upload, Image, Link
+  Lock, EyeOff, Upload, Image, Link, Database
 } from 'lucide-react';
+import { auth } from '../lib/firebase';
+import { signInWithEmailAndPassword, onAuthStateChanged, signOut, createUserWithEmailAndPassword } from 'firebase/auth';
+import { uploadImage, deleteImage } from '../services/imageStorage';
 
 interface AdminConsoleProps {
   onNavigate: (target: string) => void;
@@ -25,7 +28,9 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
     deleteCategory,
     updateHeroSlide,
     updateCompanyInfo,
-    resetToDefault
+    resetToDefault,
+    migrateDataToFirebase,
+    isLoading: isGlobalDataLoading
   } = useData();
 
   // --- Security Auth Gate State ---
@@ -33,25 +38,70 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
   const [adminPassword, setAdminPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isLoggedIn, setIsLoggedIn] = useState(() => {
     return sessionStorage.getItem('sinki_admin_auth') === 'true';
   });
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  // Track Auth state changes from Firebase
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      if (user) {
+        setIsLoggedIn(true);
+        sessionStorage.setItem('sinki_admin_auth', 'true');
+      } else {
+        setIsLoggedIn(false);
+        sessionStorage.removeItem('sinki_admin_auth');
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (adminId.trim() === 'admin' && adminPassword === 'sinki1234') {
-      setIsLoggedIn(true);
-      sessionStorage.setItem('sinki_admin_auth', 'true');
-      setLoginError('');
-    } else {
-      setLoginError('아이디 또는 비밀번호가 올바르지 않습니다.');
+    setIsLoggingIn(true);
+    setLoginError('');
+
+    let email = adminId.trim();
+    if (!email.includes('@')) {
+      email = `${email}@sinki.com`; // Map admin to admin@sinki.com
+    }
+
+    try {
+      await signInWithEmailAndPassword(auth, email, adminPassword);
+    } catch (err: any) {
+      // Auto-provision default credentials on first login if account doesn't exist yet
+      if (adminId.trim() === 'admin' && adminPassword === 'sinki1234') {
+        try {
+          await createUserWithEmailAndPassword(auth, 'admin@sinki.com', 'sinki1234');
+        } catch (createErr: any) {
+          if (createErr.code === 'auth/email-already-in-use') {
+            try {
+              await signInWithEmailAndPassword(auth, 'admin@sinki.com', 'sinki1234');
+            } catch (signInAgainErr: any) {
+              setLoginError(`기본 계정 로그인 오류: ${signInAgainErr.message}`);
+            }
+          } else {
+            setLoginError(`기본 계정 자동 생성 실패: ${createErr.message}`);
+          }
+        }
+      } else {
+        setLoginError('아이디 또는 비밀번호가 올바르지 않습니다.');
+      }
+    } finally {
+      setIsLoggingIn(false);
     }
   };
 
-  const handleLogout = () => {
-    setIsLoggedIn(false);
-    sessionStorage.removeItem('sinki_admin_auth');
-    onNavigate('home');
+  const handleLogout = async () => {
+    try {
+      await signOut(auth);
+      setIsLoggedIn(false);
+      sessionStorage.removeItem('sinki_admin_auth');
+      onNavigate('home');
+    } catch (err) {
+      console.error('Logout failed:', err);
+    }
   };
 
   const [activeTab, setActiveTab] = useState<'portfolio' | 'categories' | 'slides' | 'company' | 'sync'>('portfolio');
@@ -60,6 +110,29 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
   const [showAddPortfolio, setShowAddPortfolio] = useState(false);
   const [showAddCategory, setShowAddCategory] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
+
+  // --- Firebase Storage Upload States ---
+  const [pendingBgFile, setPendingBgFile] = useState<File | null>(null);
+  const [pendingDetailFiles, setPendingDetailFiles] = useState<Record<number, File | null>>({});
+  const [pendingCategoryFile, setPendingCategoryFile] = useState<File | null>(null);
+  
+  const [uploadStatus, setUploadStatus] = useState<'idle' | 'uploading_images' | 'saving_firestore' | 'completed' | 'failed'>('idle');
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadMessage, setUploadMessage] = useState('');
+  const [uploadErrorDetail, setUploadErrorDetail] = useState('');
+
+  // Individual file state indicators for client feedback
+  const [isBgUploading, setIsBgUploading] = useState(false);
+  const [aboutUploadProgress, setAboutUploadProgress] = useState<number | null>(null);
+  const [heroUploadProgress, setHeroUploadProgress] = useState<Record<number, number | null>>({});
+  const [catUploadProgress, setCatUploadProgress] = useState<number | null>(null);
+
+  // --- Migration UI States ---
+  const [migrationLogs, setMigrationLogs] = useState<string[]>([]);
+  const [isMigrating, setIsMigrating] = useState(false);
+  const [migrationResult, setMigrationResult] = useState<{ success: boolean; message: string } | null>(null);
+
+
 
   // --- Portfolio Form State ---
   const [portForm, setPortForm] = useState<Partial<PortfolioItem>>({
@@ -114,48 +187,141 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
     setShowAddPortfolio(true);
   };
 
-  const handleSavePortfolioSubmit = (e: React.FormEvent) => {
+  const handleSavePortfolioSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!portForm.title || !portForm.slug) {
       alert('프로젝트 제목과 슬러그(URL 주소)는 필수 입력 사항입니다.');
       return;
     }
 
-    // Clean arrays
-    const cleanProducts = (portForm.mainProducts || []).filter(p => p.trim() !== '');
-    const cleanPoints = (portForm.designPoints || []).filter(p => p.trim() !== '');
-    const cleanDetails = (portForm.detailImages || []).filter(img => img.trim() !== '');
+    try {
+      setUploadStatus('uploading_images');
+      setUploadProgress(10);
+      setUploadMessage('포트폴리오 이미지를 Firebase Storage에 업로드하는 중...');
 
-    const finalItem: PortfolioItem = {
-      id: editingPortfolioId || `port-${Date.now()}`,
-      slug: portForm.slug || '',
-      title: portForm.title || '',
-      category: portForm.category || 'CHARACTER GOODS',
-      subtitle: portForm.subtitle || '',
-      description: portForm.description || '',
-      bgImage: portForm.bgImage || '/images/portfolio/busan-train.jpg',
-      projectBackground: portForm.projectBackground || '',
-      planningDirection: portForm.planningDirection || '',
-      mainProducts: cleanProducts.length > 0 ? cleanProducts : ['샘플 제작 제품'],
-      designPoints: cleanPoints.length > 0 ? cleanPoints : ['정교한 자수 마감 처리'],
-      detailImages: cleanDetails.length > 0 ? cleanDetails : []
-    };
+      let finalBgImage = portForm.bgImage || '/images/portfolio/busan-train.jpg';
+      let finalBgImageStoragePath = portForm.bgImageStoragePath || '';
 
-    if (editingPortfolioId) {
-      updatePortfolio(finalItem);
-      triggerSuccessAlert('포트폴리오 프로젝트가 성공적으로 수정되었습니다.');
-    } else {
-      addPortfolio(finalItem);
-      triggerSuccessAlert('새로운 포트폴리오 프로젝트가 등록되었습니다.');
+      const portfolioId = editingPortfolioId || `port-${Date.now()}`;
+
+      // 1. Upload Main Image if pending
+      if (pendingBgFile) {
+        setUploadMessage('메인 대표 이미지를 업로드 중...');
+        const uploadRes = await uploadImage(pendingBgFile, `site-images/portfolio/${portfolioId}`, `main-${Date.now()}.jpg`);
+        finalBgImage = uploadRes.imageUrl;
+        finalBgImageStoragePath = uploadRes.storagePath;
+
+        // Cleanup old image if we are editing and replacing
+        if (portForm.bgImageStoragePath) {
+          try {
+            await deleteImage(portForm.bgImageStoragePath);
+          } catch (delErr) {
+            console.warn('Failed to delete old main image:', delErr);
+          }
+        }
+      }
+      setUploadProgress(50);
+
+      // 2. Upload detail images if pending
+      const finalDetailImages = [...(portForm.detailImages || [])];
+      const finalDetailImagesStoragePaths = [...(portForm.detailImagesStoragePaths || [])];
+
+      const pendingIndices = Object.keys(pendingDetailFiles).map(Number);
+      if (pendingIndices.length > 0) {
+        setUploadMessage('상세 소개 이미지들을 업로드 중...');
+        for (let i = 0; i < pendingIndices.length; i++) {
+          const idx = pendingIndices[i];
+          const file = pendingDetailFiles[idx];
+          if (file) {
+            setUploadMessage(`상세 이미지 #${idx + 1} 업로드 중...`);
+            const uploadRes = await uploadImage(file, `site-images/portfolio/${portfolioId}/details`, `detail-${idx + 1}-${Date.now()}.jpg`);
+            finalDetailImages[idx] = uploadRes.imageUrl;
+            finalDetailImagesStoragePaths[idx] = uploadRes.storagePath;
+
+            // Cleanup old detail image if replacing
+            const oldPath = portForm.detailImagesStoragePaths?.[idx];
+            if (oldPath) {
+              try {
+                await deleteImage(oldPath);
+              } catch (delErr) {
+                console.warn(`Failed to delete old detail image at index ${idx}:`, delErr);
+              }
+            }
+          }
+        }
+      }
+      setUploadProgress(80);
+
+      // 3. Clean arrays
+      const cleanProducts = (portForm.mainProducts || []).filter(p => p.trim() !== '');
+      const cleanPoints = (portForm.designPoints || []).filter(p => p.trim() !== '');
+      const cleanDetails = finalDetailImages.filter(img => img.trim() !== '');
+
+      const finalItem: PortfolioItem = {
+        id: portfolioId,
+        slug: portForm.slug || '',
+        title: portForm.title || '',
+        category: portForm.category || 'CHARACTER GOODS',
+        subtitle: portForm.subtitle || '',
+        description: portForm.description || '',
+        bgImage: finalBgImage,
+        bgImageStoragePath: finalBgImageStoragePath,
+        projectBackground: portForm.projectBackground || '',
+        planningDirection: portForm.planningDirection || '',
+        mainProducts: cleanProducts.length > 0 ? cleanProducts : ['샘플 제작 제품'],
+        designPoints: cleanPoints.length > 0 ? cleanPoints : ['정교한 자수 마감 처리'],
+        detailImages: cleanDetails.length > 0 ? cleanDetails : [],
+        detailImagesStoragePaths: finalDetailImagesStoragePaths
+      };
+
+      setUploadStatus('saving_firestore');
+      setUploadMessage('포트폴리오 콘텐츠 문서를 Firestore 데이터베이스에 저장하는 중...');
+      setUploadProgress(90);
+
+      if (editingPortfolioId) {
+        await updatePortfolio(finalItem);
+        triggerSuccessAlert('포트폴리오 프로젝트가 성공적으로 수정되었습니다.');
+      } else {
+        await addPortfolio(finalItem);
+        triggerSuccessAlert('새로운 포트폴리오 프로젝트가 등록되었습니다.');
+      }
+
+      setUploadStatus('completed');
+      setUploadProgress(100);
+      setUploadMessage('저장이 완료되었습니다! 홈페이지 배포 상태에서도 동일하게 즉시 표시됩니다.');
+      
+      // Clear files
+      setPendingBgFile(null);
+      setPendingDetailFiles({});
+
+      setTimeout(() => {
+        setUploadStatus('idle');
+        setShowAddPortfolio(false);
+        setEditingPortfolioId(null);
+      }, 1500);
+
+    } catch (err: any) {
+      console.error('Error saving portfolio:', err);
+      setUploadStatus('failed');
+      setUploadErrorDetail(err.message || '저장 중 문제가 발생했습니다.');
     }
-
-    setShowAddPortfolio(false);
-    setEditingPortfolioId(null);
   };
 
-  const handleDeletePortfolioItem = (id: string) => {
-    if (confirm('정말로 이 포트폴리오를 삭제하시겠습니까?')) {
-      deletePortfolio(id);
+  const handleDeletePortfolioItem = async (id: string) => {
+    if (confirm('정말로 이 포트폴리오를 삭제하시겠습니까? (연관된 모든 스토리지 이미지도 영구 삭제됩니다)')) {
+      // Find item to delete storage images first
+      const itemToDelete = portfolioItems.find(p => p.id === id);
+      if (itemToDelete) {
+        if (itemToDelete.bgImageStoragePath) {
+          try { await deleteImage(itemToDelete.bgImageStoragePath); } catch(e){}
+        }
+        if (itemToDelete.detailImagesStoragePaths) {
+          for (const path of itemToDelete.detailImagesStoragePaths) {
+            try { if (path) await deleteImage(path); } catch(e){}
+          }
+        }
+      }
+      await deletePortfolio(id);
       triggerSuccessAlert('포트폴리오가 성공적으로 삭제되었습니다.');
     }
   };
@@ -177,110 +343,155 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
     setShowAddCategory(true);
   };
 
-  const handleSaveCategorySubmit = (e: React.FormEvent) => {
+  const handleSaveCategorySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!catForm.name || !catForm.engName) {
       alert('카테고리 한글명과 영문명은 필수 입력 사항입니다.');
       return;
     }
 
-    const finalItem: CategoryItem = {
-      id: editingCategoryId || `cat-${Date.now()}`,
-      name: catForm.name || '',
-      engName: catForm.engName || '',
-      image: catForm.image || '/images/categories/category-01.jpg'
-    };
+    try {
+      setUploadStatus('uploading_images');
+      setUploadProgress(20);
+      setUploadMessage('카테고리 이미지를 Firebase Storage에 업로드하는 중...');
 
-    if (editingCategoryId) {
-      updateCategory(finalItem);
-      triggerSuccessAlert('카테고리가 성공적으로 수정되었습니다.');
-    } else {
-      addCategory(finalItem);
-      triggerSuccessAlert('새로운 카테고리가 등록되었습니다.');
+      let finalImage = catForm.image || '/images/categories/category-01.jpg';
+      let finalStoragePath = catForm.storagePath || '';
+
+      const categoryId = editingCategoryId || `cat-${Date.now()}`;
+
+      if (pendingCategoryFile) {
+        const uploadRes = await uploadImage(pendingCategoryFile, `site-images/categories/${categoryId}`, `cat-banner.jpg`);
+        finalImage = uploadRes.imageUrl;
+        finalStoragePath = uploadRes.storagePath;
+
+        // Cleanup old category file
+        if (catForm.storagePath) {
+          try {
+            await deleteImage(catForm.storagePath);
+          } catch (delErr) {
+            console.warn('Failed to delete old category image:', delErr);
+          }
+        }
+      }
+
+      setUploadProgress(70);
+      setUploadStatus('saving_firestore');
+      setUploadMessage('카테고리 데이터를 Firestore 데이터베이스에 기록하는 중...');
+
+      const finalItem: CategoryItem = {
+        id: categoryId,
+        name: catForm.name || '',
+        engName: catForm.engName || '',
+        image: finalImage,
+        storagePath: finalStoragePath
+      };
+
+      if (editingCategoryId) {
+        await updateCategory(finalItem);
+        triggerSuccessAlert('카테고리가 성공적으로 수정되었습니다.');
+      } else {
+        await addCategory(finalItem);
+        triggerSuccessAlert('새로운 카테고리가 등록되었습니다.');
+      }
+
+      setUploadStatus('completed');
+      setUploadProgress(100);
+      setUploadMessage('카테고리 정보가 완벽히 저장되었습니다!');
+
+      setPendingCategoryFile(null);
+
+      setTimeout(() => {
+        setUploadStatus('idle');
+        setShowAddCategory(false);
+        setEditingCategoryId(null);
+      }, 1500);
+
+    } catch (err: any) {
+      console.error('Error saving category:', err);
+      setUploadStatus('failed');
+      setUploadErrorDetail(err.message || '카테고리 저장 중 실패하였습니다.');
     }
-
-    setShowAddCategory(false);
-    setEditingCategoryId(null);
   };
 
   const handleCategoryFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    // Local validation
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+    if (!allowedTypes.includes(file.type)) {
+      alert('허용되지 않는 형식입니다. jpeg, png, webp, gif 형식의 이미지를 선택해 주세요.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      alert('파일 크기가 너무 큽니다. 최대 10MB까지 지원합니다.');
+      return;
+    }
+
+    setPendingCategoryFile(file);
+
+    // Show temporary Base64 preview
     const reader = new FileReader();
     reader.onload = (event) => {
-      const img = new window.Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-
-        const MAX_DIM = 1200;
-        if (width > MAX_DIM || height > MAX_DIM) {
-          if (width > height) {
-            height = Math.round((height * MAX_DIM) / width);
-            width = MAX_DIM;
-          } else {
-            width = Math.round((width * MAX_DIM) / height);
-            height = MAX_DIM;
-          }
-        }
-
-        canvas.width = width;
-        canvas.height = height;
-
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressedBase64 = canvas.toDataURL('image/jpeg', 0.75);
-          setCatForm(prev => ({ ...prev, image: compressedBase64 }));
-          triggerSuccessAlert('카테고리 대표 이미지가 성공적으로 업로드되었습니다.');
-        }
-      };
-      img.src = event.target?.result as string;
+      setCatForm(prev => ({ ...prev, image: event.target?.result as string }));
+      triggerSuccessAlert('새로운 파일이 선택되었습니다. 저장을 누르면 클라우드에 업로드됩니다.');
     };
     reader.readAsDataURL(file);
     e.target.value = '';
   };
 
-  const handleAboutFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAboutFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const img = new window.Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
+    // Local validation
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+    if (!allowedTypes.includes(file.type)) {
+      alert('허용되지 않는 형식입니다. jpeg, png, webp, gif 형식의 이미지를 선택해 주세요.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      alert('파일 크기가 너무 큽니다. 최대 10MB까지 지원합니다.');
+      return;
+    }
 
-        const MAX_DIM = 1200;
-        if (width > MAX_DIM || height > MAX_DIM) {
-          if (width > height) {
-            height = Math.round((height * MAX_DIM) / width);
-            width = MAX_DIM;
-          } else {
-            width = Math.round((width * MAX_DIM) / height);
-            height = MAX_DIM;
-          }
-        }
+    try {
+      setAboutUploadProgress(10);
+      triggerSuccessAlert('About 대표 이미지를 Firebase Storage에 업로드하는 중...');
+      
+      const uploadRes = await uploadImage(file, 'site-images/about', `about-${Date.now()}.jpg`);
+      setAboutUploadProgress(80);
 
-        canvas.width = width;
-        canvas.height = height;
-
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressedBase64 = canvas.toDataURL('image/jpeg', 0.75);
-          updateCompanyInfo({ ...companyInfo, aboutImage: compressedBase64 });
-          triggerSuccessAlert('About 대표 이미지가 성공적으로 업로드되었습니다.');
-        }
+      // Update in Company Info with URL
+      const updatedCompany = {
+        ...companyInfo,
+        aboutImage: uploadRes.imageUrl,
+        aboutImageStoragePath: uploadRes.storagePath
       };
-      img.src = event.target?.result as string;
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+      await updateCompanyInfo(updatedCompany);
+
+      // Clean up previous image if exists
+      if (companyInfo.aboutImageStoragePath) {
+        try {
+          await deleteImage(companyInfo.aboutImageStoragePath);
+        } catch (delErr) {
+          console.warn('Failed to delete old about image:', delErr);
+        }
+      }
+
+      setAboutUploadProgress(100);
+      triggerSuccessAlert('About 대표 이미지가 Firebase 클라우드에 실시간 저장되었습니다.');
+      
+      setTimeout(() => setAboutUploadProgress(null), 1500);
+
+    } catch (err: any) {
+      console.error('About upload error:', err);
+      alert(`소개 사진 업로드 실패: ${err.message}`);
+      setAboutUploadProgress(null);
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const PRESET_CAT_IMAGES = [
@@ -292,9 +503,15 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
     { name: '매장 & 공간 연출', url: 'https://images.unsplash.com/photo-1577937927133-66ef06acdf18?auto=format&fit=crop&w=800&q=80' },
   ];
 
-  const handleDeleteCategoryItem = (id: string) => {
-    if (confirm('정말로 이 카테고리를 삭제하시겠습니까?')) {
-      deleteCategory(id);
+  const handleDeleteCategoryItem = async (id: string) => {
+    if (confirm('정말로 이 카테고리를 삭제하시겠습니까? (관련 스토리지 이미지도 함께 삭제됩니다)')) {
+      const catToDelete = categoryItems.find(c => c.id === id);
+      if (catToDelete && catToDelete.storagePath) {
+        try {
+          await deleteImage(catToDelete.storagePath);
+        } catch(e){}
+      }
+      await deleteCategory(id);
       triggerSuccessAlert('카테고리가 성공적으로 삭제되었습니다.');
     }
   };
@@ -313,88 +530,100 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    // Local validation
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+    if (!allowedTypes.includes(file.type)) {
+      alert('허용되지 않는 형식입니다. jpeg, png, webp, gif 형식의 이미지를 선택해 주세요.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      alert('파일 크기가 너무 큽니다. 최대 10MB까지 지원합니다.');
+      return;
+    }
+
+    if (isMain) {
+      setPendingBgFile(file);
+    } else if (index !== undefined) {
+      setPendingDetailFiles(prev => ({ ...prev, [index]: file }));
+    }
+
+    // Convert to reader Base64 just for dynamic in-browser previewing
     const reader = new FileReader();
     reader.onload = (event) => {
-      const img = new window.Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-
-        // Smart downscaling to max 1200px dimension
-        const MAX_DIM = 1200;
-        if (width > MAX_DIM || height > MAX_DIM) {
-          if (width > height) {
-            height = Math.round((height * MAX_DIM) / width);
-            width = MAX_DIM;
-          } else {
-            width = Math.round((width * MAX_DIM) / height);
-            height = MAX_DIM;
-          }
-        }
-
-        canvas.width = width;
-        canvas.height = height;
-
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          // Compress to JPEG with 0.75 quality for lightweight storage with high fidelity
-          const compressedBase64 = canvas.toDataURL('image/jpeg', 0.75);
-          
-          if (isMain) {
-            setPortForm(prev => ({ ...prev, bgImage: compressedBase64 }));
-          } else if (index !== undefined) {
-            handleArrayChange('detailImages', index, compressedBase64);
-          }
-        }
-      };
-      img.src = event.target?.result as string;
+      const base64 = event.target?.result as string;
+      if (isMain) {
+        setPortForm(prev => ({ ...prev, bgImage: base64 }));
+        triggerSuccessAlert('메인 대표 이미지가 변경되었습니다. 저장을 누르면 업로드됩니다.');
+      } else if (index !== undefined) {
+        handleArrayChange('detailImages', index, base64);
+        triggerSuccessAlert(`상세 이미지 #${index + 1}이 변경되었습니다. 저장을 누르면 업로드됩니다.`);
+      }
     };
     reader.readAsDataURL(file);
-
-    // Reset target value so selecting the same file again triggers onChange
     e.target.value = '';
   };
 
-  const handleHeroFileChange = (e: React.ChangeEvent<HTMLInputElement>, slide: any, idx: number) => {
+  const handleHeroFileChange = async (e: React.ChangeEvent<HTMLInputElement>, slide: any, idx: number) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const img = new window.Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
+    // Local validation
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+    if (!allowedTypes.includes(file.type)) {
+      alert('허용되지 않는 형식입니다. jpeg, png, webp, gif 형식의 이미지를 선택해 주세요.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      alert('파일 크기가 너무 큽니다. 최대 10MB까지 지원합니다.');
+      return;
+    }
 
-        const MAX_DIM = 1200;
-        if (width > MAX_DIM || height > MAX_DIM) {
-          if (width > height) {
-            height = Math.round((height * MAX_DIM) / width);
-            width = MAX_DIM;
-          } else {
-            width = Math.round((width * MAX_DIM) / height);
-            height = MAX_DIM;
-          }
-        }
+    try {
+      setHeroUploadProgress(prev => ({ ...prev, [idx]: 20 }));
+      triggerSuccessAlert(`슬라이드 0${idx + 1} 배경 이미지를 Firebase Storage에 업로드 중...`);
 
-        canvas.width = width;
-        canvas.height = height;
+      const uploadRes = await uploadImage(file, 'site-images/hero', `hero-slide-${idx + 1}-${Date.now()}.jpg`);
+      setHeroUploadProgress(prev => ({ ...prev, [idx]: 80 }));
 
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressedBase64 = canvas.toDataURL('image/jpeg', 0.75);
-          updateHeroSlide({ ...slide, imagePath: compressedBase64 });
-          triggerSuccessAlert(`슬라이드 0${idx + 1} 배경 이미지가 성공적으로 업로드되었습니다.`);
-        }
+      // Real-time update slide with final URL
+      const updatedSlide = {
+        ...slide,
+        imagePath: uploadRes.imageUrl,
+        storagePath: uploadRes.storagePath
       };
-      img.src = event.target?.result as string;
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+      await updateHeroSlide(updatedSlide);
+
+      // Clean up previous image if exists
+      if (slide.storagePath) {
+        try {
+          await deleteImage(slide.storagePath);
+        } catch (delErr) {
+          console.warn('Failed to delete old hero slide image:', delErr);
+        }
+      }
+
+      setHeroUploadProgress(prev => ({ ...prev, [idx]: 100 }));
+      triggerSuccessAlert(`슬라이드 0${idx + 1} 배경이 성공적으로 영구 저장되었습니다.`);
+
+      setTimeout(() => {
+        setHeroUploadProgress(prev => {
+          const updated = { ...prev };
+          delete updated[idx];
+          return updated;
+        });
+      }, 1500);
+
+    } catch (err: any) {
+      console.error('Hero slide upload error:', err);
+      alert(`슬라이드 업로드 실패: ${err.message}`);
+      setHeroUploadProgress(prev => {
+        const updated = { ...prev };
+        delete updated[idx];
+        return updated;
+      });
+    } finally {
+      e.target.value = '';
+    }
   };
 
   // --- Dynamic Array Helpers ---
@@ -1711,12 +1940,127 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
                 <div className="p-6 md:p-8 space-y-8">
                   <div>
                     <h2 className="text-lg font-bold text-brand-text flex items-center gap-2">
-                      <Upload className="w-5 h-5 text-brand-primary" />
-                      <span>데이터 백업 & 배포 영구 동기화</span>
+                      <Database className="w-5 h-5 text-brand-primary animate-pulse" />
+                      <span>Firebase 실시간 데이터 동기화 & 마이그레이션</span>
                     </h2>
                     <p className="text-xs text-brand-text-sub mt-1 leading-relaxed">
-                      Cloud Run 컨테이너 환경의 특성상 수정한 임시 데이터가 유실되는 현상을 영구적으로 방지하고, 모든 방문자에게 항상 수정한 이미지가 노출되도록 동기화하는 도구입니다.
+                      이 페이지는 어드민에서 수정한 모든 사이트 콘텐츠와 업로드한 이미지가 <strong>실제 배포된 홈페이지를 방문하는 모든 사용자(비로그인 대중)</strong>에게 영구적으로 정상 노출되도록 동기화하는 전문 클라우드 연동 도구입니다.
                     </p>
+                  </div>
+
+                  {/* ⚡ Firease Cloud Migration Box (Super High Craftsmanship) */}
+                  <div className="border-2 border-brand-primary/20 rounded-lg bg-brand-surface/25 p-6 space-y-6 shadow-xs relative overflow-hidden">
+                    <div className="absolute top-0 right-0 w-32 h-32 bg-brand-primary/5 rounded-full blur-2xl pointer-events-none" />
+                    
+                    <div className="flex items-start gap-4">
+                      <div className="p-3 bg-brand-primary-light rounded-lg">
+                        <Database className="w-6 h-6 text-brand-primary" />
+                      </div>
+                      <div className="space-y-1.5 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-bold uppercase tracking-wider font-mono">
+                            Recommended
+                          </span>
+                          <h3 className="text-sm font-bold text-brand-text">1단계: 임시 이미지 데이터베이스 마이그레이션 (Firebase Cloud Auto-Migration)</h3>
+                        </div>
+                        <p className="text-xs text-brand-text-sub leading-relaxed">
+                          현재 사이트에 등록되어 있는 임시 Base64 이미지 데이터를 자동으로 검출하여, <strong>구글 파이어베이스 클라우드 스토리지(Cloud Storage) 및 파이어스토어(Firestore) 데이터베이스</strong>로 일괄 영구 업로드합니다.
+                        </p>
+                        <p className="text-[11px] text-amber-600 font-medium leading-relaxed">
+                          ※ 주의: 브라우저 임시 가상 경로(blob:http...)로 지정된 이미지는 마이그레이션 자동 변환이 불가능하므로, 이미지가 보이지 않는 경우 해당 포트폴리오나 카테고리 수정을 눌러 PC 파일을 다시 첨부하여 "저장" 버튼을 눌러주세요.
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Progress Bar & Status */}
+                    {isMigrating && (
+                      <div className="space-y-2.5 p-4 rounded bg-brand-surface/80 border border-brand-border">
+                        <div className="flex justify-between items-center text-xs">
+                          <span className="font-bold text-brand-primary flex items-center gap-1.5">
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            <span>데이터 변환 및 클라우드 업로드 진행 중...</span>
+                          </span>
+                        </div>
+                        <div className="h-2 bg-brand-border rounded-full overflow-hidden">
+                          <div className="h-full bg-brand-primary transition-all duration-300 animate-pulse" style={{ width: '60%' }} />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Migration Console Logs */}
+                    {migrationLogs.length > 0 && (
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-bold text-brand-text-sub uppercase tracking-wider block font-mono">
+                          Migration Execution Log Console:
+                        </span>
+                        <div className="w-full h-44 p-3 bg-brand-text text-brand-surface rounded font-mono text-[9px] leading-relaxed overflow-y-auto space-y-1 select-text">
+                          {migrationLogs.map((log, lIdx) => (
+                            <div key={lIdx} className={log.includes('[실패]') || log.includes('[오류]') ? 'text-red-400' : log.includes('[성공]') ? 'text-emerald-400 font-semibold' : 'text-brand-surface/80'}>
+                              {log}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Action buttons */}
+                    <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+                      <button
+                        type="button"
+                        disabled={isMigrating}
+                        onClick={async () => {
+                          if (!confirm('현재 등록되어 있는 임시 Base64 이미지 파일들을 분석하여 파이어베이스 영구 저장소에 일괄 배포 전송하시겠습니까?')) return;
+                          
+                          setIsMigrating(true);
+                          setMigrationLogs([]);
+                          setMigrationResult(null);
+
+                          const res = await migrateDataToFirebase();
+                          
+                          setIsMigrating(false);
+                          setMigrationLogs(res.logs);
+                          setMigrationResult({ success: res.success, message: res.message });
+
+                          if (res.success) {
+                            alert('축하합니다! 임시 데이터의 클라우드 마이그레이션이 성공적으로 완료되었습니다. 수정한 내용이 대중 방문자 페이지에 영구 노출됩니다.');
+                          } else {
+                            alert('일부 이미지 변환 중 오류가 발생했거나 원본 파일이 손실되었습니다. 로그 콘솔의 실패 항목을 참고하세요.');
+                          }
+                        }}
+                        className={`px-6 py-3 rounded-lg text-xs font-bold transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer shadow-sm ${
+                          isMigrating 
+                            ? 'bg-brand-primary/40 text-white cursor-not-allowed' 
+                            : 'bg-emerald-600 text-white hover:bg-emerald-700 active:scale-98'
+                        }`}
+                      >
+                        <RefreshCw className={`w-4 h-4 ${isMigrating ? 'animate-spin' : ''}`} />
+                        <span>클라우드 마이그레이션 실행하기</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (confirm('주의: 정말 파이어베이스 클라우드 데이터베이스의 모든 콘텐츠를 지우고 최초의 정적 디폴트 디자인 파일로 초기화(Reset) 하시겠습니까? 스토리지에 업로드된 사진은 수동으로 정리가 필요합니다.')) {
+                            await resetToDefault();
+                            alert('성공적으로 데이터베이스가 초기값으로 리셋되었습니다.');
+                          }
+                        }}
+                        className="px-4 py-3 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 rounded-lg text-xs font-bold transition-all duration-150 flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>데이터베이스 전체 초기화 (Reset Default)</span>
+                      </button>
+                    </div>
+
+                    {migrationResult && (
+                      <div className={`p-4 rounded-lg border flex gap-3 text-xs ${migrationResult.success ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'}`}>
+                        <Check className="w-4 h-4 shrink-0 mt-0.5" />
+                        <div>
+                          <h4 className="font-bold">{migrationResult.success ? '✓ 마이그레이션 성공' : '⚠ 마이그레이션 실패/경고'}</h4>
+                          <p className="mt-1 leading-relaxed">{migrationResult.message}</p>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Warning/Guide Card */}
@@ -1728,7 +2072,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
                         클라우드 배포 서버(Cloud Run)는 컨테이너를 재배포하거나 가동 중지 상태에서 깨어날 때, 서버 디스크가 최초의 깨끗한 빌드 파일 상태로 리셋되는 특성(Ephemeral Storage)이 있습니다.
                       </p>
                       <p className="text-brand-text-sub leading-relaxed font-semibold">
-                        따라서 방문자와 관리자 모두에게 영구적으로 보이기 위해서는, 현재 브라우저에 저장된 설정 데이터를 <strong>소스 코드 안으로 영구 귀속(Bake)</strong>시켜야 합니다. 아래의 단계를 따라해 보세요!
+                        따라서 방문자와 관리자 모두에게 영구적으로 보이기 위해서는, 이 화면에서 PC 파일을 직접 선택하여 등록하거나 위의 클라우드 마이그레이션 도구를 한 번 실행해 주세요!
                       </p>
                     </div>
                   </div>
@@ -1736,7 +2080,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
                   {/* Step 1: Export Card */}
                   <div className="border border-brand-border rounded-lg bg-brand-surface/40 p-6 space-y-4">
                     <span className="px-2.5 py-0.5 rounded-full bg-brand-primary text-white text-[10px] font-bold font-mono">
-                      1단계: 현재 브라우저 설정 백업 (Export)
+                      보조 도구: 현재 브라우저 설정 백업 (Export)
                     </span>
                     <div className="space-y-2">
                       <h3 className="text-sm font-bold text-brand-text">현재 수정한 모든 사이트 데이터 백업하기</h3>
@@ -1779,7 +2123,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
                   {/* Step 2: Import Card */}
                   <div className="border border-brand-border rounded-lg bg-white p-6 space-y-4">
                     <span className="px-2.5 py-0.5 rounded-full bg-brand-text text-white text-[10px] font-bold font-mono">
-                      2단계: 데이터 가져오기 및 개발 적용 (Import)
+                      보조 도구: 데이터 가져오기 및 개발 적용 (Import)
                     </span>
                     <div className="space-y-2">
                       <h3 className="text-sm font-bold text-brand-text">다른 기기/수정본에서 데이터 불러오기</h3>
