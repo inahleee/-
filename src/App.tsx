@@ -7,6 +7,7 @@ import PortfolioPreview from './components/PortfolioPreview';
 import PartnerSection from './components/PartnerSection';
 import ContactSection from './components/ContactSection';
 import Footer from './components/Footer';
+import AdminConsole from './components/AdminConsole';
 
 // Pages
 import AboutPage from './pages/AboutPage';
@@ -20,6 +21,7 @@ type ViewState =
   | { type: 'business' } 
   | { type: 'portfolio' } 
   | { type: 'contact' } 
+  | { type: 'admin' }
   | { type: 'detail'; slug: string };
 
 // Helper to parse pathname to view state
@@ -35,6 +37,9 @@ const parsePathToView = (pathname: string): ViewState => {
   }
   if (pathname === '/contact') {
     return { type: 'contact' };
+  }
+  if (pathname === '/admin') {
+    return { type: 'admin' };
   }
   const match = pathname.match(/^\/portfolio\/([^/]+)/);
   if (match) {
@@ -109,6 +114,10 @@ export default function App() {
       navigateTo('/contact');
       return;
     }
+    if (target === 'admin') {
+      navigateTo('/admin');
+      return;
+    }
   };
 
   return (
@@ -156,6 +165,10 @@ export default function App() {
             onNavigateDetail={handlePortfolioClick}
             onInquiryClick={handleInquiryFromDetail}
           />
+        )}
+
+        {view.type === 'admin' && (
+          <AdminConsole onNavigate={handleNavigate} />
         )}
       </main>
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { PORTFOLIO_DATA } from '../data/siteContent';
+import { useData } from '../context/DataContext';
 import PortfolioCard from './PortfolioCard';
 
 interface PortfolioPreviewProps {
@@ -8,6 +8,8 @@ interface PortfolioPreviewProps {
 }
 
 export default function PortfolioPreview({ onPortfolioClick, onNavigate }: PortfolioPreviewProps) {
+  const { portfolioItems } = useData();
+
   // 추천 프로젝트 4종 슬러그 필터링
   const recommendedSlugs = [
     'busan-train-edition',
@@ -17,9 +19,14 @@ export default function PortfolioPreview({ onPortfolioClick, onNavigate }: Portf
   ];
 
   // 추천 프로젝트만 데이터 추출
-  const recommendedProjects = PORTFOLIO_DATA.filter((project) =>
+  const recommendedProjects = portfolioItems.filter((project) =>
     recommendedSlugs.includes(project.slug)
   );
+
+  // If recommended is empty (e.g. user deleted standard slugs), show first 4 items
+  const displayProjects = recommendedProjects.length > 0 
+    ? recommendedProjects 
+    : portfolioItems.slice(0, 4);
 
   return (
     <section className="py-24 md:py-32 bg-white border-b border-brand-border">
@@ -37,7 +44,7 @@ export default function PortfolioPreview({ onPortfolioClick, onNavigate }: Portf
 
         {/* 대칭 그리드 카드 보드 (정돈된 레이아웃) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 md:gap-8 mb-16">
-          {recommendedProjects.map((project, idx) => (
+          {displayProjects.map((project, idx) => (
             <div key={project.id} className="flex flex-col h-full">
               <PortfolioCard
                 item={project}

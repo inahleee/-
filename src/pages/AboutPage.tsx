@@ -1,6 +1,7 @@
 import React from 'react';
 import { Award, Zap, Heart, CheckCircle2, Star, Users, ShieldAlert, ArrowRight } from 'lucide-react';
 import { STATS_DATA } from '../data/siteContent';
+import Counter from '../components/Counter';
 
 interface AboutPageProps {
   onNavigate: (target: string) => void;
@@ -105,11 +106,15 @@ export default function AboutPage({ onNavigate }: AboutPageProps) {
                 </div>
                 <div className="flex justify-between items-center py-2 border-b border-brand-border/40">
                   <span className="text-xs sm:text-sm font-bold text-brand-text">B2B 누적 파트너</span>
-                  <span className="text-xs sm:text-sm text-brand-primary font-mono font-bold">{STATS_DATA.partnersCount} 곳 이상</span>
+                  <span className="text-xs sm:text-sm text-brand-primary font-mono font-bold">
+                    <Counter target={parseInt(STATS_DATA.partnersCount) || 120} suffix=" 곳 이상" />
+                  </span>
                 </div>
                 <div className="flex justify-between items-center py-2 border-b border-brand-border/40">
                   <span className="text-xs sm:text-sm font-bold text-brand-text">누적 생산 제품 수</span>
-                  <span className="text-xs sm:text-sm text-brand-primary font-mono font-bold">{STATS_DATA.productsCount} 개 이상</span>
+                  <span className="text-xs sm:text-sm text-brand-primary font-mono font-bold">
+                    <Counter target={parseInt(STATS_DATA.productsCount) || 450} suffix=" 개 이상" />
+                  </span>
                 </div>
               </div>
 

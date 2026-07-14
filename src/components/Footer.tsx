@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { COMPANY_INFO } from '../data/siteContent';
+import { useData } from '../context/DataContext';
 import { ArrowUp, X } from 'lucide-react';
 
 interface FooterProps {
@@ -8,6 +8,7 @@ interface FooterProps {
 }
 
 export default function Footer({ id, onNavigate }: FooterProps) {
+  const { companyInfo } = useData();
   const [modalContent, setModalContent] = useState<string | null>(null);
   
   // 맨 위로 가기 핸들러
@@ -40,7 +41,7 @@ export default function Footer({ id, onNavigate }: FooterProps) {
             </div>
 
             <p className="text-xs sm:text-sm text-white/60 leading-relaxed max-w-sm mb-6">
-              {COMPANY_INFO.about}
+              {companyInfo?.about || '신기유통 SINKI는 아이디어가 사람들에게 평생 기억되는 아름답고 가치 있는 굿즈로 영글어가도록 기획부터 생산, 유통까지 전방위로 케어하는 고감도 B2B 굿즈 생산 전문 파트너입니다.'}
             </p>
 
             {/* 맨 위로 가기 버튼 (우하단 둥근 원형 버튼 느낌으로 우수한 UX 제공) */}
@@ -96,6 +97,15 @@ export default function Footer({ id, onNavigate }: FooterProps) {
                   생산 공정 (PROCESS)
                 </button>
               </li>
+              <li>
+                <button
+                  onClick={() => onNavigate('admin')}
+                  className="text-white/40 hover:text-brand-primary transition-colors duration-200 cursor-pointer text-left focus-visible:text-brand-primary text-xs flex items-center gap-1 font-mono tracking-tight"
+                >
+                  <span>ADMIN PANEL</span>
+                  <span className="text-[9px] bg-white/10 px-1 rounded-xs">SYS</span>
+                </button>
+              </li>
             </ul>
           </div>
 
@@ -127,16 +137,16 @@ export default function Footer({ id, onNavigate }: FooterProps) {
           {/* 회사 법인 및 등록 법적 정보 목록 */}
           <div className="space-y-2 text-[11px] sm:text-xs text-white/40 leading-relaxed">
             <div className="flex flex-wrap gap-x-4 gap-y-1">
-              <span>상호명: {COMPANY_INFO.name}</span>
-              <span>대표자: {COMPANY_INFO.ceo}</span>
-              <span>사업자등록번호: {COMPANY_INFO.businessNumber}</span>
+              <span>상호명: {companyInfo?.name || '신기유통 (SINKI)'}</span>
+              <span>대표자: {companyInfo?.ceo || '홍길동'}</span>
+              <span>사업자등록번호: {companyInfo?.businessNumber || '000-00-00000'}</span>
             </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1">
-              <span>본사 주소: {COMPANY_INFO.address}</span>
+              <span>본사 주소: {companyInfo?.address || '서울특별시 마포구 어딘가로 123'}</span>
             </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1">
-              <span>대표 연락처: {COMPANY_INFO.phone}</span>
-              <span>대표 이메일: {COMPANY_INFO.email}</span>
+              <span>대표 연락처: {companyInfo?.phone || '02-000-0000'}</span>
+              <span>대표 이메일: {companyInfo?.email || 'contact@sinki-goods.com'}</span>
             </div>
           </div>
 

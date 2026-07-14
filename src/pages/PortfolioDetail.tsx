@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { PortfolioItem } from '../types';
-import { PORTFOLIO_DATA } from '../data/siteContent';
+import { useData } from '../context/DataContext';
 import { ArrowLeft, ArrowRight, ArrowUpRight, MessageSquare, AlertCircle } from 'lucide-react';
 
 interface PortfolioDetailProps {
@@ -18,18 +18,19 @@ export default function PortfolioDetail({
   onNavigateDetail,
   onInquiryClick,
 }: PortfolioDetailProps) {
+  const { portfolioItems } = useData();
   const [project, setProject] = useState<PortfolioItem | null>(null);
   const [imgError, setImgError] = useState<Record<string, boolean>>({});
 
   // slug 변경 시 데이터 로드 및 상단 스크롤
   useEffect(() => {
-    const found = PORTFOLIO_DATA.find((item) => item.slug === slug);
+    const found = portfolioItems.find((item) => item.slug === slug);
     if (found) {
       setProject(found);
       setImgError({}); // 리셋
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  }, [slug]);
+  }, [slug, portfolioItems]);
 
   if (!project) {
     return (
@@ -47,16 +48,16 @@ export default function PortfolioDetail({
   }
 
   // 이전 및 다음 프로젝트 정보 찾기
-  const currentIndex = PORTFOLIO_DATA.findIndex((item) => item.id === project.id);
-  const prevProject = currentIndex > 0 ? PORTFOLIO_DATA[currentIndex - 1] : null;
-  const nextProject = currentIndex < PORTFOLIO_DATA.length - 1 ? PORTFOLIO_DATA[currentIndex + 1] : null;
+  const currentIndex = portfolioItems.findIndex((item) => item.id === project.id);
+  const prevProject = currentIndex > 0 ? portfolioItems[currentIndex - 1] : null;
+  const nextProject = currentIndex < portfolioItems.length - 1 ? portfolioItems[currentIndex + 1] : null;
 
   // 이미지 에러 핸들러
   const handleImageError = (key: string) => {
     setImgError((prev) => ({ ...prev, [key]: true }));
   };
 
-  const isMainBgError = imgError['main-bg'] ?? true; // 기본적으로 load 된다고 가정하고 에러나면 true로
+  const isMainBgError = imgError['main-bg'] ?? false; // 기본적으로 load 된다고 가정하고 에러나면 true로
 
   return (
     <article id={id} className="pt-[80px] md:pt-[100px] bg-white min-h-screen">
@@ -235,7 +236,7 @@ export default function PortfolioDetail({
           {/* 세밀한 여러장의 상세 이미지 컷 그리드 */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">
             {project.detailImages.map((imgUrl, index) => {
-              const isDetailErr = imgError[`detail-${index}`] ?? true; // 기본적으로 load 된다고 가정하고 에러나면 true로
+              const isDetailErr = imgError[`detail-${index}`] ?? false; // 기본적으로 load 된다고 가정하고 에러나면 true로
               return (
                 <div
                   key={index}

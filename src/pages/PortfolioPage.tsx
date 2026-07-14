@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { PORTFOLIO_DATA } from '../data/siteContent';
+import { useData } from '../context/DataContext';
 import PortfolioCard from '../components/PortfolioCard';
 import { Search, X } from 'lucide-react';
 
@@ -8,21 +8,19 @@ interface PortfolioPageProps {
 }
 
 export default function PortfolioPage({ onPortfolioClick }: PortfolioPageProps) {
+  const { portfolioItems } = useData();
   const [activeFilter, setActiveFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // 필터 항목 정의
+  // 필터 항목을 포트폴리오 데이터에서 유동적으로 추출하여 자동 완성 처리
+  const uniqueCategories = Array.from(new Set(portfolioItems.map((p) => p.category).filter(Boolean)));
   const filters = [
-    { label: 'ALL', value: 'ALL' },
-    { label: 'CHARACTER GOODS', value: 'CHARACTER GOODS' },
-    { label: 'LOCAL EDITION', value: 'LOCAL EDITION' },
-    { label: 'PACKAGE', value: 'PACKAGE' },
-    { label: 'JEWELRY', value: 'JEWELRY' },
-    { label: 'SPACE', value: 'SPACE' },
+    { label: '전체보기', value: 'ALL' },
+    ...uniqueCategories.map((cat) => ({ label: cat, value: cat })),
   ];
 
   // 필터링 및 검색어가 적용된 포트폴리오 리스트
-  const filteredProjects = PORTFOLIO_DATA.filter((project) => {
+  const filteredProjects = portfolioItems.filter((project) => {
     // 1. 카테고리 필터 매칭
     const matchesCategory = activeFilter === 'ALL' || project.category === activeFilter;
     

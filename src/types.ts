@@ -2,7 +2,7 @@ export interface PortfolioItem {
   id: string;
   slug: string;
   title: string;
-  category: 'CHARACTER GOODS' | 'LOCAL EDITION' | 'PACKAGE' | 'JEWELRY' | 'SPACE';
+  category: string;
   subtitle: string;
   description: string;
   bgImage: string; // 이미지 경로 e.g., /images/portfolio/...

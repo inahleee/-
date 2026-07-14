@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { HERO_SLIDES } from '../data/siteContent';
+import { useData } from '../context/DataContext';
 import { ChevronLeft, ChevronRight, ArrowRight } from 'lucide-react';
 import PrimaryButton from './PrimaryButton';
 
@@ -9,6 +9,7 @@ interface HeroSectionProps {
 }
 
 export default function HeroSection({ id, onNavigate }: HeroSectionProps) {
+  const { heroSlides } = useData();
   const [currentSlide, setCurrentSlide] = useState(0);
   const [isHovered, setIsHovered] = useState(false);
   const [loadedImages, setLoadedImages] = useState<Record<string, boolean>>({});
@@ -16,24 +17,27 @@ export default function HeroSection({ id, onNavigate }: HeroSectionProps) {
 
   // 5초마다 슬라이드 자동 전환
   useEffect(() => {
+    if (!heroSlides || heroSlides.length === 0) return;
     if (!isHovered) {
       intervalRef.current = setInterval(() => {
-        setCurrentSlide((prev) => (prev + 1) % HERO_SLIDES.length);
+        setCurrentSlide((prev) => (prev + 1) % heroSlides.length);
       }, 5000);
     }
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current);
     };
-  }, [isHovered]);
+  }, [isHovered, heroSlides]);
 
   const handlePrev = (e: React.MouseEvent) => {
     e.stopPropagation();
-    setCurrentSlide((prev) => (prev - 1 + HERO_SLIDES.length) % HERO_SLIDES.length);
+    if (!heroSlides || heroSlides.length === 0) return;
+    setCurrentSlide((prev) => (prev - 1 + heroSlides.length) % heroSlides.length);
   };
 
   const handleNext = (e: React.MouseEvent) => {
     e.stopPropagation();
-    setCurrentSlide((prev) => (prev + 1) % HERO_SLIDES.length);
+    if (!heroSlides || heroSlides.length === 0) return;
+    setCurrentSlide((prev) => (prev + 1) % heroSlides.length);
   };
 
   const handleImageLoad = (id: string) => {
@@ -44,6 +48,8 @@ export default function HeroSection({ id, onNavigate }: HeroSectionProps) {
     setLoadedImages((prev) => ({ ...prev, [id]: false }));
   };
 
+  if (!heroSlides || heroSlides.length === 0) return null;
+
   return (
     <section
       id={id}
@@ -52,7 +58,7 @@ export default function HeroSection({ id, onNavigate }: HeroSectionProps) {
       onMouseLeave={() => setIsHovered(false)}
     >
       {/* 슬라이드 아이템들 */}
-      {HERO_SLIDES.map((slide, index) => {
+      {heroSlides.map((slide, index) => {
         const isActive = index === currentSlide;
         const imgLoaded = loadedImages[slide.id] ?? true; // 기본적으로 load 된다고 가정하고 에러나면 false로
 
@@ -161,7 +167,7 @@ export default function HeroSection({ id, onNavigate }: HeroSectionProps) {
 
       {/* 하단 Pagination Bar Indicators */}
       <div className="absolute bottom-8 right-6 md:right-12 z-20 flex items-center gap-2">
-        {HERO_SLIDES.map((_, index) => (
+        {heroSlides.map((_, index) => (
           <button
             key={index}
             onClick={() => setCurrentSlide(index)}
