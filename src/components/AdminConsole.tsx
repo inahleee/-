@@ -54,7 +54,7 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
     onNavigate('home');
   };
 
-  const [activeTab, setActiveTab] = useState<'portfolio' | 'categories' | 'slides' | 'company'>('portfolio');
+  const [activeTab, setActiveTab] = useState<'portfolio' | 'categories' | 'slides' | 'company' | 'sync'>('portfolio');
   const [editingPortfolioId, setEditingPortfolioId] = useState<string | null>(null);
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
   const [showAddPortfolio, setShowAddPortfolio] = useState(false);
@@ -631,6 +631,14 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
             >
               <Settings className="w-4 h-4" />
               <span>회사 정보 & 홈 About 수정</span>
+            </button>
+
+            <button
+              onClick={() => { setActiveTab('sync'); }}
+              className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-xl font-bold text-xs sm:text-sm tracking-tight transition-all duration-200 cursor-pointer text-left ${activeTab === 'sync' ? 'bg-brand-primary text-white shadow-md shadow-blue-100' : 'bg-white border border-brand-border text-brand-text-sub hover:text-brand-primary'}`}
+            >
+              <Upload className="w-4 h-4" />
+              <span>데이터 백업 & 배포 동기화</span>
             </button>
           </div>
 
@@ -1694,6 +1702,146 @@ export default function AdminConsole({ onNavigate }: AdminConsoleProps) {
                     <div>
                       <h4 className="text-xs font-bold text-brand-primary-dark">실시간 자동 저장 안내</h4>
                       <p className="text-[11px] text-brand-text-sub mt-0.5">입력란 포커스를 해제하거나 다른 영역을 클릭할 때마다 수정된 내용이 시스템 데이터베이스(Local Storage)에 실시간으로 즉시 동기화됩니다.</p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'sync' && (
+                <div className="p-6 md:p-8 space-y-8">
+                  <div>
+                    <h2 className="text-lg font-bold text-brand-text flex items-center gap-2">
+                      <Upload className="w-5 h-5 text-brand-primary" />
+                      <span>데이터 백업 & 배포 영구 동기화</span>
+                    </h2>
+                    <p className="text-xs text-brand-text-sub mt-1 leading-relaxed">
+                      Cloud Run 컨테이너 환경의 특성상 수정한 임시 데이터가 유실되는 현상을 영구적으로 방지하고, 모든 방문자에게 항상 수정한 이미지가 노출되도록 동기화하는 도구입니다.
+                    </p>
+                  </div>
+
+                  {/* Warning/Guide Card */}
+                  <div className="p-5 bg-amber-50 border border-amber-200 rounded-lg flex gap-4">
+                    <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-1.5 text-xs">
+                      <h4 className="font-bold text-amber-800">⚠️ 왜 재배포하면 이미지가 사라졌나요?</h4>
+                      <p className="text-brand-text-sub leading-relaxed">
+                        클라우드 배포 서버(Cloud Run)는 컨테이너를 재배포하거나 가동 중지 상태에서 깨어날 때, 서버 디스크가 최초의 깨끗한 빌드 파일 상태로 리셋되는 특성(Ephemeral Storage)이 있습니다.
+                      </p>
+                      <p className="text-brand-text-sub leading-relaxed font-semibold">
+                        따라서 방문자와 관리자 모두에게 영구적으로 보이기 위해서는, 현재 브라우저에 저장된 설정 데이터를 <strong>소스 코드 안으로 영구 귀속(Bake)</strong>시켜야 합니다. 아래의 단계를 따라해 보세요!
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Step 1: Export Card */}
+                  <div className="border border-brand-border rounded-lg bg-brand-surface/40 p-6 space-y-4">
+                    <span className="px-2.5 py-0.5 rounded-full bg-brand-primary text-white text-[10px] font-bold font-mono">
+                      1단계: 현재 브라우저 설정 백업 (Export)
+                    </span>
+                    <div className="space-y-2">
+                      <h3 className="text-sm font-bold text-brand-text">현재 수정한 모든 사이트 데이터 백업하기</h3>
+                      <p className="text-xs text-brand-text-sub leading-relaxed">
+                        수정한 이미지, 포트폴리오 글, 카테고리 등 모든 데이터를 통째로 복사합니다. 이 텍스트를 복사하여 <strong>Gemini 개발 에이전트 채팅창에 그대로 전달해 주시면</strong>, 저희가 소스 코드에 영구히 고정하여 다시 재배포해도 살아있도록 빌드해 드립니다!
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <textarea
+                        readOnly
+                        rows={6}
+                        value={JSON.stringify({
+                          portfolioItems,
+                          categoryItems,
+                          heroSlides,
+                          companyInfo
+                        }, null, 2)}
+                        className="w-full p-3 bg-white border border-brand-border rounded text-[10px] font-mono leading-relaxed resize-none focus:outline-hidden select-all"
+                      />
+                      <button
+                        onClick={() => {
+                          const dataStr = JSON.stringify({
+                            portfolioItems,
+                            categoryItems,
+                            heroSlides,
+                            companyInfo
+                          }, null, 2);
+                          navigator.clipboard.writeText(dataStr);
+                          triggerSuccessAlert('사이트 백업 데이터가 클립보드에 복사되었습니다! Gemini 채팅에 붙여넣어 주세요.');
+                        }}
+                        className="w-full sm:w-auto px-5 py-2.5 bg-brand-primary text-white hover:bg-brand-primary-hover rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>백업 데이터 복사하기 (클릭)</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Step 2: Import Card */}
+                  <div className="border border-brand-border rounded-lg bg-white p-6 space-y-4">
+                    <span className="px-2.5 py-0.5 rounded-full bg-brand-text text-white text-[10px] font-bold font-mono">
+                      2단계: 데이터 가져오기 및 개발 적용 (Import)
+                    </span>
+                    <div className="space-y-2">
+                      <h3 className="text-sm font-bold text-brand-text">다른 기기/수정본에서 데이터 불러오기</h3>
+                      <p className="text-xs text-brand-text-sub leading-relaxed">
+                        다른 브라우저나 이전 백업에서 복사한 JSON 텍스트가 있으시다면, 여기에 붙여넣어 이 개발 환경에 강제로 덮어쓸 수 있습니다. 여기에 가져온 데이터는 <strong>개발 서버의 소스 코드 파일에도 실시간으로 영구 저장</strong>되므로 매우 유용합니다.
+                      </p>
+                    </div>
+
+                    <div className="space-y-3">
+                      <textarea
+                        id="import-data-textarea"
+                        rows={4}
+                        placeholder="여기에 백업한 JSON 데이터를 붙여넣으세요..."
+                        className="w-full p-3 bg-brand-surface border border-brand-border rounded text-[10px] font-mono leading-relaxed resize-none focus:outline-hidden"
+                      />
+                      <button
+                        onClick={async () => {
+                          const textEl = document.getElementById('import-data-textarea') as HTMLTextAreaElement;
+                          if (!textEl || !textEl.value.trim()) {
+                            alert('가져올 JSON 데이터를 입력해 주세요.');
+                            return;
+                          }
+                          try {
+                            const parsed = JSON.parse(textEl.value);
+                            if (parsed) {
+                              // Verify format
+                              if (parsed.portfolioItems) {
+                                localStorage.setItem('sinki_portfolio', JSON.stringify(parsed.portfolioItems));
+                              }
+                              if (parsed.categoryItems) {
+                                localStorage.setItem('sinki_categories', JSON.stringify(parsed.categoryItems));
+                              }
+                              if (parsed.heroSlides) {
+                                localStorage.setItem('sinki_slides', JSON.stringify(parsed.heroSlides));
+                              }
+                              if (parsed.companyInfo) {
+                                localStorage.setItem('sinki_company_info', JSON.stringify(parsed.companyInfo));
+                              }
+                              
+                              // POST to backend file customData.json
+                              const res = await fetch('/api/site-data', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify(parsed)
+                              });
+
+                              if (res.ok) {
+                                triggerSuccessAlert('설정 데이터를 성공적으로 불러왔으며 개발 파일에 영구 저장했습니다! 페이지를 새로고침합니다.');
+                                setTimeout(() => window.location.reload(), 1500);
+                              } else {
+                                triggerSuccessAlert('브라우저에는 적용했으나 개발 파일 저장에 실패했습니다.');
+                              }
+                            }
+                          } catch (err) {
+                            alert('JSON 데이터 형식이 올바르지 않습니다. 다시 확인해 주세요.');
+                          }
+                        }}
+                        className="w-full sm:w-auto px-5 py-2.5 bg-brand-text text-white hover:bg-brand-text/90 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                      >
+                        <Save className="w-4 h-4" />
+                        <span>가져와서 영구 적용하기</span>
+                      </button>
                     </div>
                   </div>
                 </div>

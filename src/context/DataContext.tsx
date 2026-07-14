@@ -7,6 +7,7 @@ import {
   COMPANY_INFO, 
   HeroSlide 
 } from '../data/siteContent';
+import customData from '../data/customData.json';
 
 interface DataContextType {
   portfolioItems: PortfolioItem[];
@@ -29,10 +30,19 @@ interface DataContextType {
 const DataContext = createContext<DataContextType | undefined>(undefined);
 
 export function DataProvider({ children }: { children: React.ReactNode }) {
-  const [portfolioItems, setPortfolioItems] = useState<PortfolioItem[]>([]);
-  const [categoryItems, setCategoryItems] = useState<CategoryItem[]>([]);
-  const [heroSlides, setHeroSlides] = useState<HeroSlide[]>([]);
-  const [companyInfo, setCompanyInfo] = useState<typeof COMPANY_INFO>(COMPANY_INFO);
+  const [portfolioItems, setPortfolioItems] = useState<PortfolioItem[]>(() => {
+    return (customData as any)?.portfolioItems || PORTFOLIO_DATA;
+  });
+  const [categoryItems, setCategoryItems] = useState<CategoryItem[]>(() => {
+    return (customData as any)?.categoryItems || BUSINESS_CATEGORIES;
+  });
+  const [heroSlides, setHeroSlides] = useState<HeroSlide[]>(() => {
+    return (customData as any)?.heroSlides || HERO_SLIDES;
+  });
+  const [companyInfo, setCompanyInfo] = useState<typeof COMPANY_INFO>(() => {
+    const data = (customData as any)?.companyInfo;
+    return data ? { ...COMPANY_INFO, ...data } : COMPANY_INFO;
+  });
   const [isAdminMode, setIsAdminMode] = useState<boolean>(false);
 
   // Sync state helper to backend
